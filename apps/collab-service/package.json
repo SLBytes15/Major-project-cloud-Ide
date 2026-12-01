@@ -1,0 +1,30 @@
+{
+  "name": "@cloud-ide/collab-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Yjs CRDT WebSocket synchronization service",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@cloud-ide/shared": "^0.1.0",
+    "express": "^5.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "lib0": "^0.2.120",
+    "ws": "^6.2.7",
+    "y-protocols": "^1.0.7",
+    "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/node": "^24.19.4",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.15"
+  }
+}

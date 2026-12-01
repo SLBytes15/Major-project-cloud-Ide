@@ -1,0 +1,139 @@
+services:
+  mongo:
+    image: mongo:8
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+    networks:
+      - ide-internal
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend-api:
+    build:
+      context: ..
+      dockerfile: apps/backend-api/Dockerfile
+    environment:
+      PORT: "4000"
+      MONGODB_URI: mongodb://mongo:27017/cloud_ide
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET to at least 32 characters}
+      WORKSPACES_ROOT: /workspace-data
+      EXECUTION_SERVICE_WS_URL: ws://execution-service:4001/ws
+    depends_on:
+      mongo:
+        condition: service_healthy
+    volumes:
+      - workspace-data:/workspace-data
+    networks:
+      - ide-internal
+    expose:
+      - "4000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health/live').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: apps/frontend/Dockerfile
+    networks:
+      - ide-internal
+    expose:
+      - "80"
+
+  # Local development only: execution-service requires access to a Docker socket
+  # and the prebuilt cloud-ide-sandbox:base image (see apps/execution-service/README.md).
+  execution-service:
+    image: node:24-bookworm-slim
+    working_dir: /app
+    command: ["npm", "run", "start", "--workspace=@cloud-ide/execution-service"]
+    environment:
+      PORT: "4001"
+      WORKSPACES_ROOT: /workspace-data
+      SANDBOX_IMAGE: cloud-ide-sandbox:base
+      SANDBOX_TIMEOUT_MS: "10000"
+      SANDBOX_NETWORK_MODE: "none"
+    volumes:
+      - ..:/app
+      - workspace-data:/workspace-data
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - ide-internal
+    expose:
+      - "4001"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4001/health/live').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  lsp-service:
+    image: node:24-bookworm-slim
+    working_dir: /app
+    command: ["npm", "run", "start", "--workspace=@cloud-ide/lsp-service"]
+    environment:
+      PORT: "4002"
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET to at least 32 characters}
+      WORKSPACES_ROOT: /workspace-data
+    volumes:
+      - ..:/app
+      - workspace-data:/workspace-data
+    networks:
+      - ide-internal
+    expose:
+      - "4002"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4002/health/live').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  collab-service:
+    image: node:24-bookworm-slim
+    working_dir: /app
+    command: ["npm", "run", "start", "--workspace=@cloud-ide/collab-service"]
+    environment:
+      PORT: "4003"
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET to at least 32 characters}
+    volumes:
+      - ..:/app
+    networks:
+      - ide-internal
+    expose:
+      - "4003"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4003/health/live').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - ide-internal
+    depends_on:
+      frontend:
+        condition: service_started
+      backend-api:
+        condition: service_healthy
+      lsp-service:
+        condition: service_healthy
+      collab-service:
+        condition: service_healthy
+
+networks:
+  ide-internal:
+    driver: bridge
+
+volumes:
+  mongo-data:
+  workspace-data:

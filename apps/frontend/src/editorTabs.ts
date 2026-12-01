@@ -1,0 +1,135 @@
+import type { FileNodeDto } from "@cloud-ide/shared";
+
+export interface EditorTab extends FileNodeDto {
+  path: string;
+  content: string;
+  savedContent: string;
+  editable: boolean;
+}
+
+export interface EditorTabsState {
+  tabs: EditorTab[];
+  activeId: string | null;
+}
+
+export type EditorTabsAction =
+  | { type: "open"; tab: EditorTab }
+  | { type: "select"; id: string }
+  | { type: "change"; id: string; content: string }
+  | { type: "saved"; id: string; content: string }
+  | { type: "rename"; id: string; name: string; path: string }
+  | { type: "reconcile"; paths: Map<string, { name: string; path: string }> }
+  | { type: "close"; id: string }
+  | { type: "remove"; ids: string[] }
+  | { type: "reset" };
+
+export const initialEditorTabsState: EditorTabsState = {
+  tabs: [],
+  activeId: null
+};
+
+export function editorTabsReducer(
+  state: EditorTabsState,
+  action: EditorTabsAction
+): EditorTabsState {
+  switch (action.type) {
+    case "open": {
+      const current = state.tabs.find((tab) => tab.id === action.tab.id);
+      if (current) {
+        return {
+          ...state,
+          tabs: state.tabs.map((tab) =>
+            tab.id === action.tab.id
+              ? { ...tab, name: action.tab.name, path: action.tab.path }
+              : tab
+          ),
+          activeId: action.tab.id
+        };
+      }
+      return { tabs: [...state.tabs, action.tab], activeId: action.tab.id };
+    }
+    case "select":
+      return state.tabs.some((tab) => tab.id === action.id)
+        ? { ...state, activeId: action.id }
+        : state;
+    case "change":
+      return {
+        ...state,
+        tabs: state.tabs.map((tab) =>
+          tab.id === action.id && tab.editable
+            ? { ...tab, content: action.content }
+            : tab
+        )
+      };
+    case "saved":
+      return {
+        ...state,
+        tabs: state.tabs.map((tab) =>
+          tab.id === action.id ? { ...tab, savedContent: action.content } : tab
+        )
+      };
+    case "rename":
+      return {
+        ...state,
+        tabs: state.tabs.map((tab) =>
+          tab.id === action.id
+            ? { ...tab, name: action.name, path: action.path }
+            : tab
+        )
+      };
+    case "reconcile":
+      return {
+        ...state,
+        tabs: state.tabs.map((tab) => {
+          const updated = action.paths.get(tab.id);
+          return updated ? { ...tab, ...updated } : tab;
+        })
+      };
+    case "close": {
+      const index = state.tabs.findIndex((tab) => tab.id === action.id);
+      if (index < 0) {
+        return state;
+      }
+      const tabs = state.tabs.filter((tab) => tab.id !== action.id);
+      const activeId =
+        state.activeId === action.id
+          ? tabs[Math.max(0, index - 1)]?.id ?? tabs[0]?.id ?? null
+          : state.activeId;
+      return { tabs, activeId };
+    }
+    case "remove": {
+      const removeIds = new Set(action.ids);
+      const tabs = state.tabs.filter((tab) => !removeIds.has(tab.id));
+      const activeId =
+        state.activeId && removeIds.has(state.activeId)
+          ? tabs[0]?.id ?? null
+          : state.activeId;
+      return { tabs, activeId };
+    }
+    case "reset":
+      return initialEditorTabsState;
+  }
+}
+
+export function isTabDirty(tab: EditorTab): boolean {
+  return tab.content !== tab.savedContent;
+}
+
+export function detectLanguage(fileName: string): string {
+  const extension = fileName.toLowerCase().split(".").pop() ?? "";
+  const languages: Record<string, string> = {
+    ts: "typescript",
+    tsx: "typescript",
+    js: "javascript",
+    py: "python",
+    cpp: "cpp",
+    c: "c",
+    go: "go",
+    json: "json",
+    md: "markdown",
+    html: "html",
+    css: "css",
+    sh: "shell"
+  };
+  return languages[extension] ?? "plaintext";
+}
