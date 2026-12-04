@@ -1,13 +1,16 @@
 import { randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 import type { Duplex, Readable } from "node:stream";
 import type Dockerode from "dockerode";
 import type {
+  ContainerTelemetryDto,
   ExecuteCodeRequest,
   ExecuteCodeResultDto,
   ExecutionLanguage
 } from "@cloud-ide/shared";
 import type { ExecutionConfig } from "./config.js";
 import { resolveHostWorkspacePath, resolveSafeEntryFile } from "./path-safety.js";
+import { ContainerTelemetryMonitor } from "./telemetry-monitor.js";
 
 export const SANDBOX_LABEL_KEY = "app";
 export const SANDBOX_LABEL_VALUE = "cloud-ide-sandbox";
@@ -22,7 +25,11 @@ export interface SandboxContainer {
     hijack?: boolean;
   }): Promise<Readable | Duplex>;
   wait(): Promise<{ StatusCode?: number }>;
-  inspect(): Promise<{ State?: { ExitCode?: number; OOMKilled?: boolean } }>;
+  inspect(): Promise<{
+    State?: { ExitCode?: number; OOMKilled?: boolean };
+    Mounts?: Array<{ Source?: string; Destination?: string }>;
+  }>;
+  stats?(options?: { stream?: boolean }): Promise<unknown>;
   resize?(options: { h: number; w: number }): Promise<unknown>;
   kill(options?: { signal?: string }): Promise<unknown>;
   remove(options?: { force?: boolean }): Promise<unknown>;
@@ -36,6 +43,38 @@ export interface DockerClient {
     filters?: Record<string, string[]>;
   }): Promise<Array<{ Id: string }>>;
   getContainer(id: string): SandboxContainer;
+}
+
+const mountSourceCache = new Map<string, string | null>();
+
+/**
+ * When execution-service runs inside a Docker container with a named volume or bind mount
+ * at `config.workspacesRoot`, sibling sandbox containers spawned via `/var/run/docker.sock`
+ * must bind-mount the host/VM `Source` path rather than the container-internal path.
+ */
+export async function resolveWorkspaceBindSource(
+  docker: DockerClient,
+  workspacesRoot: string,
+  workspaceId: string,
+  localWorkspacePath: string
+): Promise<string> {
+  if (!mountSourceCache.has(workspacesRoot)) {
+    let resolvedSource: string | null = null;
+    try {
+      const self = docker.getContainer(hostname());
+      const info = await self.inspect();
+      const match = info.Mounts?.find((m) => m.Destination === workspacesRoot);
+      if (match?.Source) {
+        resolvedSource = match.Source;
+      }
+    } catch {
+      // Not running inside a Docker container (or host-mode execution): use local path directly.
+    }
+    mountSourceCache.set(workspacesRoot, resolvedSource);
+  }
+
+  const sourceRoot = mountSourceCache.get(workspacesRoot);
+  return sourceRoot ? `${sourceRoot}/${workspaceId}` : localWorkspacePath;
 }
 
 export function buildLanguageCommand(language: ExecutionLanguage, entryFile: string): string[] {
@@ -93,7 +132,7 @@ export function buildContainerCreateOptions(params: {
       PidsLimit: config.pidsLimit,
       NetworkMode: config.networkMode,
       Tmpfs: {
-        "/tmp": "rw,nosuid,nodev,size=64m"
+        "/tmp": "rw,exec,nosuid,nodev,size=64m"
       },
       AutoRemove: false
     }
@@ -193,8 +232,14 @@ export async function runSandboxedExecution(
   request: ExecuteCodeRequest
 ): Promise<ExecuteCodeResultDto> {
   const executionId = randomUUID();
-  const hostWorkspacePath = resolveHostWorkspacePath(config.workspacesRoot, request.workspaceId);
-  const safeEntryFile = resolveSafeEntryFile(hostWorkspacePath, request.entryFile);
+  const localWorkspacePath = resolveHostWorkspacePath(config.workspacesRoot, request.workspaceId);
+  const safeEntryFile = resolveSafeEntryFile(localWorkspacePath, request.entryFile);
+  const hostWorkspacePath = await resolveWorkspaceBindSource(
+    docker,
+    config.workspacesRoot,
+    request.workspaceId,
+    localWorkspacePath
+  );
 
   const effectiveTimeoutMs = Math.min(
     request.timeoutMs ?? config.defaultTimeoutMs,
@@ -305,7 +350,7 @@ export function buildTerminalContainerCreateOptions(params: {
       PidsLimit: config.pidsLimit,
       NetworkMode: config.networkMode,
       Tmpfs: {
-        "/tmp": "rw,nosuid,nodev,size=64m"
+        "/tmp": "rw,exec,nosuid,nodev,size=64m"
       },
       AutoRemove: false
     }
@@ -315,6 +360,7 @@ export function buildTerminalContainerCreateOptions(params: {
 export interface StreamingExecutionCallbacks {
   onStdout: (chunk: string) => void;
   onStderr: (chunk: string) => void;
+  onTelemetry?: (telemetry: ContainerTelemetryDto) => void;
 }
 
 export async function runStreamingExecution(
@@ -324,8 +370,14 @@ export async function runStreamingExecution(
   callbacks: StreamingExecutionCallbacks
 ): Promise<Omit<ExecuteCodeResultDto, "stdout" | "stderr">> {
   const executionId = request.executionId ?? randomUUID();
-  const hostWorkspacePath = resolveHostWorkspacePath(config.workspacesRoot, request.workspaceId);
-  const safeEntryFile = resolveSafeEntryFile(hostWorkspacePath, request.entryFile);
+  const localWorkspacePath = resolveHostWorkspacePath(config.workspacesRoot, request.workspaceId);
+  const safeEntryFile = resolveSafeEntryFile(localWorkspacePath, request.entryFile);
+  const hostWorkspacePath = await resolveWorkspaceBindSource(
+    docker,
+    config.workspacesRoot,
+    request.workspaceId,
+    localWorkspacePath
+  );
 
   const effectiveTimeoutMs = Math.min(
     request.timeoutMs ?? config.defaultTimeoutMs,
@@ -346,6 +398,9 @@ export async function runStreamingExecution(
   let timedOut = false;
   let timeoutHandle: NodeJS.Timeout | undefined;
   let stream: Readable | undefined;
+  const telemetryMonitor = callbacks.onTelemetry
+    ? new ContainerTelemetryMonitor(container, request.workspaceId, config, callbacks.onTelemetry)
+    : null;
 
   try {
     stream = await container.attach({ stream: true, stdout: true, stderr: true });
@@ -410,6 +465,7 @@ export async function runStreamingExecution(
     }, effectiveTimeoutMs);
 
     await container.start();
+    telemetryMonitor?.start();
     const waitResult = await container.wait().catch(() => ({ StatusCode: 137 }));
 
     let exitCode = typeof waitResult.StatusCode === "number" ? waitResult.StatusCode : 1;
@@ -441,6 +497,7 @@ export async function runStreamingExecution(
       truncated
     };
   } finally {
+    telemetryMonitor?.stop();
     if (timeoutHandle) {
       clearTimeout(timeoutHandle);
     }

@@ -33,17 +33,23 @@ import {
   renamePathOnDisk,
   writeFileOnDisk
 } from "../services/workspace-files.js";
+import { findCuratedTemplate, WORKSPACE_TEMPLATES } from "../templates.js";
 
 type FileNodeDocument = ReturnType<typeof FileNode.hydrate>;
 
 export function createWorkspaceRouter(workspacesRoot: string): Router {
   const router = Router();
 
+  router.get("/templates", (_request, response) => {
+    response.json(WORKSPACE_TEMPLATES);
+  });
+
   router.post("/", async (request, response) => {
     const input = CreateWorkspaceRequestSchema.parse(request.body);
     let templateId: Types.ObjectId | null = null;
+    const curatedTemplate = input.templateId ? findCuratedTemplate(input.templateId) : undefined;
 
-    if (input.templateId) {
+    if (input.templateId && !curatedTemplate) {
       if (!isValidObjectId(input.templateId)) {
         throw new ApiError(400, "INVALID_TEMPLATE", "The environment template ID is invalid");
       }
@@ -65,12 +71,32 @@ export function createWorkspaceRouter(workspacesRoot: string): Router {
 
     try {
       createWorkspaceDirectory(workspacesRoot, workspace._id.toString());
+      if (curatedTemplate) {
+        for (const file of curatedTemplate.files) {
+          const segments = parseRelativePath(file.path);
+          createFileOnDisk(
+            workspacesRoot,
+            workspace._id.toString(),
+            segments,
+            "file",
+            file.content
+          );
+          await FileNode.create({
+            workspaceId: workspace._id,
+            parentId: null,
+            name: segments[0]!,
+            kind: "file"
+          });
+        }
+      }
     } catch (error) {
+      removeWorkspaceDirectory(workspacesRoot, workspace._id.toString());
+      await FileNode.deleteMany({ workspaceId: workspace._id }).exec();
       await Workspace.deleteOne({ _id: workspace._id }).exec();
       throw error;
     }
 
-    response.status(201).json(toWorkspaceDto(workspace));
+    response.status(201).json(toWorkspaceDto(workspace, request.userId));
   });
 
   router.get("/", async (request, response) => {
@@ -244,6 +270,62 @@ export function createWorkspaceRouter(workspacesRoot: string): Router {
     }).exec();
     response.status(204).end();
   });
+
+  const handlePreviewProxy = async (
+    request: import("express").Request,
+    response: import("express").Response
+  ) => {
+    const id = String(request.params.id ?? "");
+    const rawPort = String(request.params.port ?? "");
+    await findWorkspaceWithRole(id, request.userId, "viewer");
+
+    const port = Number.parseInt(rawPort, 10);
+    if (!/^\d+$/.test(rawPort) || port < 3000 || port > 9999) {
+      throw new ApiError(
+        400,
+        "INVALID_PREVIEW_PORT",
+        "Preview port must be an unprivileged port between 3000 and 9999"
+      );
+    }
+
+    const rawSubpath = request.params.subpath;
+    const subpath = Array.isArray(rawSubpath)
+      ? rawSubpath.join("/")
+      : typeof rawSubpath === "string"
+        ? rawSubpath
+        : "";
+    const queryIndex = request.originalUrl.indexOf("?");
+    const query = queryIndex >= 0 ? request.originalUrl.slice(queryIndex) : "";
+
+    // Confine target host to local/sandbox network; never accept user-supplied hosts (SSRF guard).
+    const targetHost = process.env.PREVIEW_TARGET_HOST ?? "127.0.0.1";
+    const targetUrl = `http://${targetHost}:${port}/${subpath}${query}`;
+
+    try {
+      const upstream = await fetch(targetUrl, {
+        method: request.method,
+        headers: {
+          accept: request.get("accept") ?? "*/*"
+        }
+      });
+      response.status(upstream.status);
+      const contentType = upstream.headers.get("content-type");
+      if (contentType) {
+        response.setHeader("Content-Type", contentType);
+      }
+      const body = Buffer.from(await upstream.arrayBuffer());
+      response.send(body);
+    } catch {
+      throw new ApiError(
+        502,
+        "PREVIEW_UNAVAILABLE",
+        `No preview server is reachable on port ${port}`
+      );
+    }
+  };
+
+  router.get("/:id/preview/:port", handlePreviewProxy);
+  router.get("/:id/preview/:port/*subpath", handlePreviewProxy);
 
   return router;
 }

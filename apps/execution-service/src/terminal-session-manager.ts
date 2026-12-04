@@ -5,9 +5,11 @@ import type { ExecutionConfig } from "./config.js";
 import { resolveHostWorkspacePath } from "./path-safety.js";
 import {
   buildTerminalContainerCreateOptions,
+  resolveWorkspaceBindSource,
   type DockerClient,
   type SandboxContainer
 } from "./sandbox-runner.js";
+import { ContainerTelemetryMonitor } from "./telemetry-monitor.js";
 
 export const DEFAULT_RING_BUFFER_BYTES = 50 * 1024;
 
@@ -63,6 +65,7 @@ interface ActiveTerminalSession {
   activeWs: WebSocket | null;
   idleTimer: NodeJS.Timeout | null;
   graceTimer: NodeJS.Timeout | null;
+  telemetryMonitor: ContainerTelemetryMonitor;
   closing: boolean;
 }
 
@@ -129,9 +132,15 @@ export class TerminalSessionManager {
       return { reconnected: true, sessionId };
     }
 
-    const hostWorkspacePath = resolveHostWorkspacePath(
+    const localWorkspacePath = resolveHostWorkspacePath(
       this.config.workspacesRoot,
       params.workspaceId
+    );
+    const hostWorkspacePath = await resolveWorkspaceBindSource(
+      this.docker,
+      this.config.workspacesRoot,
+      params.workspaceId,
+      localWorkspacePath
     );
     const container = await this.docker.createContainer(
       buildTerminalContainerCreateOptions({
@@ -158,8 +167,18 @@ export class TerminalSessionManager {
       activeWs: params.ws,
       idleTimer: null,
       graceTimer: null,
+      telemetryMonitor: null as unknown as ContainerTelemetryMonitor,
       closing: false
     };
+
+    session.telemetryMonitor = new ContainerTelemetryMonitor(
+      container,
+      params.workspaceId,
+      this.config,
+      (telemetry) => {
+        sendWs(session.activeWs, telemetry);
+      }
+    );
 
     this.sessions.set(key, session);
     this.wsToKey.set(params.ws, key);
@@ -180,6 +199,7 @@ export class TerminalSessionManager {
     });
 
     await container.start();
+    session.telemetryMonitor.start();
     if (container.resize) {
       await container.resize({ h: params.rows, w: params.cols }).catch(() => undefined);
     }
@@ -247,6 +267,7 @@ export class TerminalSessionManager {
       clearTimeout(session.graceTimer);
       session.graceTimer = null;
     }
+    session.telemetryMonitor.stop();
     if (session.activeWs) {
       this.wsToKey.delete(session.activeWs);
     }

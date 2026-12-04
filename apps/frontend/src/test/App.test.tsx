@@ -360,4 +360,130 @@ describe("Cloud IDE workspace shell", () => {
     const dialog = screen.getByRole("dialog", { name: "Share workspace" });
     expect(await within(dialog).findByText("peer@example.com (viewer)")).toBeTruthy();
   });
+
+  it("supports Template Gallery workspace creation and renders live Sandbox Telemetry Bar", async () => {
+    const user = userEvent.setup();
+    const sockets: MockWebSocket[] = [];
+
+    class MockWebSocket {
+      static OPEN = 1;
+      readyState = 1;
+      url: string;
+      onopen: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      constructor(url: string) {
+        this.url = url;
+        sockets.push(this);
+        queueMicrotask(() => this.onopen?.());
+      }
+      send() {}
+      close() {}
+    }
+    vi.stubGlobal("WebSocket", MockWebSocket);
+
+    const pyWorkspace: WorkspaceDto = {
+      ...workspace,
+      id: "507f1f77bcf86cd799439022",
+      name: "Py Starter"
+    };
+    const pyEntry: FileNodeDto = {
+      ...createdFile,
+      id: "file-py-main",
+      workspaceId: pyWorkspace.id,
+      name: "main.py"
+    };
+
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/workspaces/templates" && method === "GET") {
+        return jsonResponse([
+          {
+            id: "blank",
+            name: "Blank Workspace",
+            language: "markdown",
+            description: "Minimal workspace",
+            defaultEntryFile: "README.md",
+            files: [{ path: "README.md", content: "# Hi" }]
+          },
+          {
+            id: "python-starter",
+            name: "Python 3 Starter",
+            language: "python",
+            description: "Python demo",
+            defaultEntryFile: "main.py",
+            files: [{ path: "main.py", content: "print(1)" }]
+          }
+        ]);
+      }
+      if (url === "/api/workspaces" && method === "GET") {
+        return jsonResponse([workspace]);
+      }
+      if (url === "/api/workspaces" && method === "POST") {
+        return jsonResponse(pyWorkspace, 201);
+      }
+      if (url === `/api/workspaces/${pyWorkspace.id}/files` && method === "GET") {
+        return jsonResponse([asTreeNode(pyEntry)]);
+      }
+      if (url === `/api/workspaces/${pyWorkspace.id}/files/main.py` && method === "GET") {
+        return jsonResponse({
+          path: "main.py",
+          content: "print(1)",
+          encoding: "utf8",
+          sizeBytes: 8,
+          isBinary: false,
+          tooLarge: false
+        });
+      }
+      if (url.endsWith("/files") && method === "GET") return jsonResponse([]);
+      return jsonResponse({ error: { message: "Unexpected test request" } }, 500);
+    });
+
+    render(<App />);
+    await screen.findByRole("button", { name: "+ New workspace" });
+    await user.click(screen.getByRole("button", { name: "+ New workspace" }));
+
+    const pyCard = await screen.findByRole("button", { name: /Python 3 Starter/ });
+    await user.click(pyCard);
+    await user.type(screen.getByRole("textbox", { name: "New workspace name" }), "Py Starter");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/workspaces",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ name: "Py Starter", templateId: "python-starter" })
+        })
+      );
+    });
+
+    expect(await screen.findByRole("tab", { name: "main.py" })).toBeTruthy();
+
+    let pyWs: MockWebSocket | undefined;
+    await waitFor(() => {
+      pyWs = sockets.find((s) => s.url.includes(`/api/ws/workspaces/${pyWorkspace.id}`));
+      expect(typeof pyWs?.onmessage).toBe("function");
+    });
+
+    const telemetryPayload = JSON.stringify({
+      type: "container:telemetry",
+      workspaceId: pyWorkspace.id,
+      status: "running",
+      cpuPercent: 12.5,
+      memoryUsageMb: 215,
+      memoryLimitMb: 256,
+      pidsCurrent: 4,
+      pidsLimit: 64
+    });
+    pyWs?.onmessage?.({ data: telemetryPayload });
+
+    await waitFor(() => {
+      const telemetryBar = screen.getByLabelText("Sandbox telemetry");
+      expect(telemetryBar.textContent).toContain("Sandbox: Running | CPU: 12.5% | RAM: 215 / 256 MB | PIDs: 4 / 64");
+      expect(telemetryBar.className).toContain("telemetry-warn");
+    });
+    vi.unstubAllGlobals();
+  });
 });

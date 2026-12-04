@@ -125,6 +125,9 @@ export function attachExecutionWebSocketServer(
               },
               onStderr: (data) => {
                 sendWsMessage(ws, { type: "exec:stderr", executionId, data });
+              },
+              onTelemetry: (telemetry) => {
+                sendWsMessage(ws, telemetry);
               }
             }
           );
@@ -138,6 +141,7 @@ export function attachExecutionWebSocketServer(
             oomKilled: result.oomKilled
           });
         } catch (error) {
+          console.error("[execution-service] exec:start failed:", error);
           sendWsMessage(ws, {
             type: "exec:error",
             executionId,

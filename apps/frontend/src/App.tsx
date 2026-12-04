@@ -14,14 +14,17 @@ import {
 } from "react";
 import type {
   CollaboratorRole,
+  ContainerTelemetryDto,
   ExecutionLanguage,
   FileNodeDto,
   FileTreeDto,
+  TemplateSummaryDto,
   WorkspaceDto,
   WsClientMessage
 } from "@cloud-ide/shared";
 import { WsServerMessageSchema } from "@cloud-ide/shared";
 import FileExplorer from "./FileExplorer.js";
+import QuickOpenModal from "./QuickOpenModal.js";
 import TerminalPanel, { type OutputLine, type TerminalSessionStatus } from "./TerminalPanel.js";
 import { createLspBridge, lspLanguageForEditor, type LspBridge } from "./lspClient.js";
 import { browserLanguageForFile, runInBrowserWasm } from "./wasmRunner.js";
@@ -31,6 +34,7 @@ import {
   editorTabsReducer,
   initialEditorTabsState,
   isTabDirty,
+  parsePreviewPort,
   type EditorTab
 } from "./editorTabs.js";
 import { clearSessionToken, getSessionToken, saveSessionToken } from "./session.js";
@@ -48,6 +52,14 @@ export default function App() {
   const [shareOpen, setShareOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<CollaboratorRole>("editor");
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewPortDraft, setPreviewPortDraft] = useState("5173");
+  const [previewNonce, setPreviewNonce] = useState(0);
+  const [templates, setTemplates] = useState<TemplateSummaryDto[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState("blank");
+  const [telemetry, setTelemetry] = useState<ContainerTelemetryDto | null>(null);
+  const pendingEntryFileRef = useRef<{ workspaceId: string; path: string } | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceDto[]>([]);
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
   const [tree, setTree] = useState<FileTreeDto[]>([]);
@@ -79,6 +91,20 @@ export default function App() {
     workspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? null;
   const isViewer = selectedWorkspace?.role === "viewer";
   const isOwner = !selectedWorkspace?.role || selectedWorkspace.role === "owner";
+  const validatedPreviewPort = parsePreviewPort(previewPortDraft);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "p") {
+        event.preventDefault();
+        if (selectedWorkspaceId) {
+          setQuickOpen((open) => !open);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedWorkspaceId]);
   const api = useMemo(
     () => (token ? createApiClient(token) : null),
     [token]
@@ -96,6 +122,12 @@ export default function App() {
     let active = true;
     setLoadingWorkspaces(true);
     setError("");
+    void api.listTemplates()
+      .then((list) => {
+        if (active) setTemplates(list);
+      })
+      .catch(() => undefined);
+
     void api.listWorkspaces()
       .then((result) => {
         if (!active) return;
@@ -132,7 +164,27 @@ export default function App() {
     dispatchTabs({ type: "reset" });
     void api.getFileTree(selectedWorkspaceId)
       .then((result) => {
-        if (active) setTree(result);
+        if (!active) return;
+        setTree(result);
+        const pending = pendingEntryFileRef.current;
+        if (pending && pending.workspaceId === selectedWorkspaceId) {
+          pendingEntryFileRef.current = null;
+          const match = findNodeByPath(result, pending.path);
+          if (match) {
+            void api.getFileContent(selectedWorkspaceId, match.path).then((fileData) => {
+              if (!active) return;
+              dispatchTabs({
+                type: "open",
+                tab: toEditorTab(
+                  match.node,
+                  match.path,
+                  fileData.content,
+                  !fileData.isBinary && !fileData.tooLarge
+                )
+              });
+            }).catch(() => undefined);
+          }
+        }
       })
       .catch((cause: unknown) => {
         if (active) setError(messageForError(cause));
@@ -235,12 +287,17 @@ export default function App() {
         if (msg.workspaceId === selectedWorkspaceId) {
           setTree(msg.tree as FileTreeDto[]);
         }
+      } else if (msg.type === "container:telemetry") {
+        if (msg.workspaceId === selectedWorkspaceId) {
+          setTelemetry(msg);
+        }
       }
     };
 
     ws.onclose = () => {
       setWsConnected(false);
       setTerminalStatus("Disconnected");
+      setTelemetry(null);
       setIsRunning(false);
     };
 
@@ -251,6 +308,7 @@ export default function App() {
       }
       setWsConnected(false);
       setTerminalStatus("Disconnected");
+      setTelemetry(null);
     };
   }, [token, selectedWorkspaceId, terminalSessionId, appendOutputLine]);
 
@@ -554,7 +612,17 @@ export default function App() {
 
     try {
       setError("");
-      const workspace = await api.createWorkspace(name);
+      const chosenTemplate = templates.find((t) => t.id === selectedTemplateId);
+      const workspace = await api.createWorkspace(
+        name,
+        chosenTemplate ? chosenTemplate.id : undefined
+      );
+      if (chosenTemplate?.defaultEntryFile) {
+        pendingEntryFileRef.current = {
+          workspaceId: workspace.id,
+          path: chosenTemplate.defaultEntryFile
+        };
+      }
       setWorkspaces((current) => [workspace, ...current]);
       setWorkspaceNameDraft("");
       setCreatingWorkspace(false);
@@ -885,15 +953,48 @@ export default function App() {
         </div>
       )}
       <div className="workbench">
-        <aside className="activity-rail" aria-label="Activity bar">
-          <button className="rail-button active" aria-label="Explorer">▤</button>
-          <button className="rail-button" aria-label="Search" disabled>⌕</button>
-          <button className="rail-button" aria-label="Source control" disabled>⑂</button>
-        </aside>
-        <section className="sidebar">
-          <div className="workspace-controls">
-            {creatingWorkspace ? (
-              <form onSubmit={(event) => void createWorkspace(event)}>
+        {creatingWorkspace && (
+          <div
+            className="modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="New workspace template gallery"
+          >
+            <form
+              className="modal-card template-gallery-card"
+              onSubmit={(event) => void createWorkspace(event)}
+            >
+              <div className="modal-header">
+                <h2>Create Workspace</h2>
+                <button
+                  className="quiet-button"
+                  type="button"
+                  onClick={() => setCreatingWorkspace(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+              {templates.length > 0 && (
+                <div className="template-grid" aria-label="Workspace templates">
+                  {templates.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      aria-pressed={selectedTemplateId === tpl.id}
+                      className={`template-card ${selectedTemplateId === tpl.id ? "selected" : ""}`}
+                      onClick={() => setSelectedTemplateId(tpl.id)}
+                    >
+                      <div className="template-card-header">
+                        <strong>{tpl.name}</strong>
+                        <span className="template-lang">{tpl.language}</span>
+                      </div>
+                      <p>{tpl.description}</p>
+                      <small>{tpl.files.map((f) => f.path).join(", ")}</small>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="template-name-row">
                 <input
                   autoFocus
                   aria-label="New workspace name"
@@ -904,23 +1005,24 @@ export default function App() {
                   maxLength={80}
                 />
                 <button className="primary-button" type="submit">Create</button>
-                <button
-                  className="quiet-button"
-                  type="button"
-                  onClick={() => setCreatingWorkspace(false)}
-                >
-                  Cancel
-                </button>
-              </form>
-            ) : (
-              <button
-                type="button"
-                className="new-workspace-button"
-                onClick={() => setCreatingWorkspace(true)}
-              >
-                + New workspace
-              </button>
-            )}
+              </div>
+            </form>
+          </div>
+        )}
+        <aside className="activity-rail" aria-label="Activity bar">
+          <button className="rail-button active" aria-label="Explorer">▤</button>
+          <button className="rail-button" aria-label="Search" disabled>⌕</button>
+          <button className="rail-button" aria-label="Source control" disabled>⑂</button>
+        </aside>
+        <section className="sidebar">
+          <div className="workspace-controls">
+            <button
+              type="button"
+              className="new-workspace-button"
+              onClick={() => setCreatingWorkspace(true)}
+            >
+              + New workspace
+            </button>
             {selectedWorkspace && (
               <button
                 type="button"
@@ -983,6 +1085,16 @@ export default function App() {
               </div>
             ))}
             <div className="tab-bar-actions">
+              {selectedWorkspace && (
+                <button
+                  className={`collab-button ${previewOpen ? "active" : ""}`}
+                  type="button"
+                  aria-pressed={previewOpen}
+                  onClick={() => setPreviewOpen((open) => !open)}
+                >
+                  Preview
+                </button>
+              )}
               {activeTab?.editable && (
                 <button
                   className={`collab-button ${collaborating ? "active" : ""}`}
@@ -1033,47 +1145,98 @@ export default function App() {
               )}
             </div>
           </div>
-          <div className="editor-canvas">
-            {activeTab ? (
-              <>
-                {!activeTab.editable && (
-                  <div className="read-only-banner" role="status">
-                    This file is binary or exceeds the 1 MB editor limit and is opened in read-only mode.
+          <div className={`editor-split ${previewOpen ? "with-preview" : ""}`}>
+            <div className="editor-canvas">
+              {activeTab ? (
+                <>
+                  {!activeTab.editable && (
+                    <div className="read-only-banner" role="status">
+                      This file is binary or exceeds the 1 MB editor limit and is opened in read-only mode.
+                    </div>
+                  )}
+                  <Editor
+                    height="100%"
+                    language={detectLanguage(activeTab.name)}
+                    theme="vs-dark"
+                    value={activeTab.content}
+                    onChange={(value) => {
+                      const nextValue = value ?? "";
+                      lspBridgeRef.current?.didChange(nextValue);
+                      dispatchTabs({
+                        type: "change",
+                        id: activeTab.id,
+                        content: nextValue
+                      });
+                    }}
+                    onMount={onEditorMount}
+                    options={{
+                      minimap: { enabled: false },
+                      fontSize: 14,
+                      automaticLayout: true,
+                      scrollBeyondLastLine: false,
+                      padding: { top: 18 },
+                      readOnly: !activeTab.editable
+                    }}
+                  />
+                </>
+              ) : (
+                <div className="welcome-panel">
+                  <div className="welcome-mark">C</div>
+                  <h1>{selectedWorkspace ? selectedWorkspace.name : "Cloud IDE"}</h1>
+                  <p>Choose a file in the explorer, or press Ctrl/Cmd+P to quick-open.</p>
+                </div>
+              )}
+            </div>
+            {previewOpen && selectedWorkspace && (
+              <section className="preview-pane" aria-label="Live web preview">
+                <div className="preview-toolbar">
+                  <label className="preview-port-label">
+                    Port
+                    <input
+                      type="number"
+                      aria-label="Preview port"
+                      min={3000}
+                      max={9999}
+                      value={previewPortDraft}
+                      onChange={(event) => setPreviewPortDraft(event.currentTarget.value)}
+                    />
+                  </label>
+                  <span className="preview-url">
+                    {validatedPreviewPort
+                      ? `/api/workspaces/${selectedWorkspace.id}/preview/${validatedPreviewPort}/`
+                      : "Invalid port (use 3000–9999)"}
+                  </span>
+                  <button
+                    type="button"
+                    className="quiet-button"
+                    disabled={!validatedPreviewPort}
+                    onClick={() => setPreviewNonce((n) => n + 1)}
+                  >
+                    Refresh
+                  </button>
+                </div>
+                {validatedPreviewPort ? (
+                  <iframe
+                    key={`${validatedPreviewPort}-${previewNonce}`}
+                    title="Live web preview"
+                    className="preview-iframe"
+                    sandbox="allow-scripts allow-forms allow-same-origin"
+                    src={`/api/workspaces/${encodeURIComponent(selectedWorkspace.id)}/preview/${validatedPreviewPort}/`}
+                  />
+                ) : (
+                  <div className="error-banner" role="alert">
+                    Preview port must be between 3000 and 9999.
                   </div>
                 )}
-                <Editor
-                  height="100%"
-                  language={detectLanguage(activeTab.name)}
-                  theme="vs-dark"
-                  value={activeTab.content}
-                  onChange={(value) => {
-                    const nextValue = value ?? "";
-                    lspBridgeRef.current?.didChange(nextValue);
-                    dispatchTabs({
-                      type: "change",
-                      id: activeTab.id,
-                      content: nextValue
-                    });
-                  }}
-                  onMount={onEditorMount}
-                  options={{
-                    minimap: { enabled: false },
-                    fontSize: 14,
-                    automaticLayout: true,
-                    scrollBeyondLastLine: false,
-                    padding: { top: 18 },
-                    readOnly: !activeTab.editable
-                  }}
-                />
-              </>
-            ) : (
-              <div className="welcome-panel">
-                <div className="welcome-mark">C</div>
-                <h1>{selectedWorkspace ? selectedWorkspace.name : "Cloud IDE"}</h1>
-                <p>Choose a file in the explorer, or create a file to begin.</p>
-              </div>
+              </section>
             )}
           </div>
+          <QuickOpenModal
+            open={quickOpen}
+            tree={tree}
+            onClose={() => setQuickOpen(false)}
+            onSelect={(node, path) => void openFile(node, path)}
+          />
           <TerminalPanel
             workspaceId={selectedWorkspaceId}
             terminalSessionId={terminalSessionId}
@@ -1093,6 +1256,18 @@ export default function App() {
             <span aria-live="polite">{saveMessage}</span>
             {error && <span className="status-error" role="alert">{error}</span>}
             {notice && !error && <span className="status-notice" role="status">{notice}</span>}
+            <span
+              className={`telemetry-bar ${
+                telemetry && telemetry.memoryUsageMb / telemetry.memoryLimitMb >= 0.8
+                  ? "telemetry-warn"
+                  : ""
+              }`}
+              aria-label="Sandbox telemetry"
+            >
+              {telemetry
+                ? `Sandbox: ${telemetry.status === "running" ? "Running" : telemetry.status === "idle" ? "Idle" : "Stopped"} | CPU: ${telemetry.cpuPercent.toFixed(1)}% | RAM: ${telemetry.memoryUsageMb} / ${telemetry.memoryLimitMb} MB | PIDs: ${telemetry.pidsCurrent} / ${telemetry.pidsLimit}`
+                : "Sandbox: Stopped | CPU: 0.0% | RAM: 0 / 256 MB | PIDs: 0 / 64"}
+            </span>
             <span>{activeTab?.editable ? "Ready" : activeTab ? "Read-only" : "Cloud IDE"}</span>
           </footer>
         </section>
@@ -1131,6 +1306,20 @@ function findNodePath(
     const path = parentPath ? `${parentPath}/${node.name}` : node.name;
     if (node.id === id) return { node, path };
     const found = findNodePath(node.children, id, path);
+    if (found) return found;
+  }
+  return null;
+}
+
+function findNodeByPath(
+  tree: FileTreeDto[],
+  targetPath: string,
+  parentPath = ""
+): { node: FileTreeDto; path: string } | null {
+  for (const node of tree) {
+    const path = parentPath ? `${parentPath}/${node.name}` : node.name;
+    if (path === targetPath) return { node, path };
+    const found = findNodeByPath(node.children, targetPath, path);
     if (found) return found;
   }
   return null;

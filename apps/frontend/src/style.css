@@ -68,6 +68,20 @@ button { color: inherit; }
 .collab-button { border: 1px solid #485063; background: #2a2f3d; color: #d7dce5; }
 .collab-button.active { border-color: #7c5cd6; background: #5a3ca8; color: #fff; }
 .save-button:disabled, .run-button:disabled { opacity: .5; cursor: default; }
+.editor-split { flex: 1; min-height: 0; display: flex; }
+.editor-split .editor-canvas { flex: 1; min-width: 0; min-height: 0; }
+.preview-pane { width: 42%; flex: 0 0 42%; display: flex; flex-direction: column; border-left: 1px solid #2a2e38; background: #16181e; }
+.preview-toolbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: #191c23; border-bottom: 1px solid #2a2e38; font-size: 11px; }
+.preview-port-label { display: flex; align-items: center; gap: 4px; color: #aeb6c5; }
+.preview-port-label input { width: 62px; padding: 3px 6px; border: 1px solid #353a46; border-radius: 3px; background: #11141a; color: #e4e8ef; font-size: 11px; }
+.preview-url { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #8c95a6; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; }
+.preview-iframe { flex: 1; width: 100%; border: 0; background: #fff; }
+.quick-open-card { gap: 8px; }
+.quick-open-input { padding: 8px 10px; border: 1px solid #6f80e8; border-radius: 5px; background: #11141a; color: #f2f4f8; font-size: 12px; outline: none; }
+.quick-open-list { max-height: 280px; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+.quick-open-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px; border: 0; border-radius: 4px; background: transparent; color: #d7dce5; text-align: left; cursor: pointer; font-size: 11px; }
+.quick-open-item:hover, .quick-open-item.selected { background: #2c3347; }
+.quick-open-path { color: #8c95a6; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .editor-canvas { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .editor-canvas > div:not(.read-only-banner) { flex: 1; min-height: 0; }
 .read-only-banner { flex: 0 0 auto; padding: 7px 14px; background: #46371f; color: #f3d9a1; font-size: 11px; }
@@ -98,6 +112,18 @@ button { color: inherit; }
 .statusbar > span:first-child { margin-right: auto; }
 .status-error { color: #ffe2e2; }
 .status-notice { color: #e4e8ff; }
+.telemetry-bar { padding: 1px 7px; border-radius: 3px; background: #2d3878; color: #e8ecff; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; }
+.telemetry-bar.telemetry-warn { background: #8f3528; color: #ffe5e0; font-weight: 600; }
+.template-gallery-card { width: min(620px, 100%); }
+.template-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.template-card { display: flex; flex-direction: column; gap: 4px; padding: 10px; border: 1px solid #333949; border-radius: 6px; background: #14171e; color: #d7dce5; text-align: left; cursor: pointer; }
+.template-card.selected { border-color: #6f80e8; background: #232a44; }
+.template-card-header { display: flex; align-items: center; justify-content: space-between; font-size: 12px; }
+.template-lang { font-size: 10px; padding: 1px 6px; border-radius: 3px; background: #293042; color: #aeb8cc; }
+.template-card p { margin: 0; font-size: 11px; color: #9ca5b5; }
+.template-card small { font-size: 10px; color: #7a8396; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.template-name-row { display: flex; gap: 8px; }
+.template-name-row input { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid #3c4250; border-radius: 4px; background: #11141a; color: #e3e7ed; font-size: 12px; }
 .session-screen { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: radial-gradient(ellipse at top, #252b44 0, #111318 55%); }
 .session-card { width: min(460px, 100%); display: flex; flex-direction: column; gap: 12px; padding: 28px; border: 1px solid #333949; border-radius: 12px; background: #1a1d25; box-shadow: 0 20px 70px #0005; }
 .session-card h1 { margin: 10px 0 0; color: #f2f4f8; font-size: 20px; }

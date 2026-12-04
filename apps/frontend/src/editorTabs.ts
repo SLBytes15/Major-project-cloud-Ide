@@ -133,3 +133,9 @@ export function detectLanguage(fileName: string): string {
   };
   return languages[extension] ?? "plaintext";
 }
+
+export function parsePreviewPort(raw: string): number | null {
+  if (!/^\d+$/.test(raw.trim())) return null;
+  const port = Number.parseInt(raw.trim(), 10);
+  return port >= 3000 && port <= 9999 ? port : null;
+}

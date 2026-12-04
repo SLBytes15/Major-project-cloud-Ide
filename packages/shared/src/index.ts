@@ -3,6 +3,28 @@ import { z } from "zod";
 export const WorkspaceIdSchema = z.string().regex(/^[a-f\d]{24}$/i);
 export const FileNodeIdSchema = z.string().regex(/^[a-f\d]{24}$/i);
 
+export const WorkspaceTemplateIdSchema = z.enum([
+  "blank",
+  "python-starter",
+  "node-starter",
+  "cpp-starter"
+]);
+export type WorkspaceTemplateId = z.infer<typeof WorkspaceTemplateIdSchema>;
+
+export interface TemplateFileDto {
+  path: string;
+  content: string;
+}
+
+export interface TemplateSummaryDto {
+  id: WorkspaceTemplateId;
+  name: string;
+  language: string;
+  description: string;
+  defaultEntryFile: string;
+  files: TemplateFileDto[];
+}
+
 export const CreateWorkspaceRequestSchema = z.object({
   name: z.string().trim().min(1).max(80),
   templateId: z.string().trim().min(1).optional()
@@ -253,6 +275,17 @@ export const WorkspaceTreeUpdatedMessageSchema = z.object({
   tree: z.array(z.any())
 });
 
+export const ContainerTelemetryMessageSchema = z.object({
+  type: z.literal("container:telemetry"),
+  workspaceId: WorkspaceIdSchema,
+  status: z.enum(["running", "idle", "stopped"]),
+  cpuPercent: z.number().nonnegative(),
+  memoryUsageMb: z.number().nonnegative(),
+  memoryLimitMb: z.number().positive(),
+  pidsCurrent: z.number().int().nonnegative(),
+  pidsLimit: z.number().int().positive()
+});
+
 export const WsClientMessageSchema = z.discriminatedUnion("type", [
   TerminalAttachMessageSchema,
   TerminalInputMessageSchema,
@@ -269,7 +302,8 @@ export const WsServerMessageSchema = z.discriminatedUnion("type", [
   ExecStderrMessageSchema,
   ExecExitMessageSchema,
   ExecErrorMessageSchema,
-  WorkspaceTreeUpdatedMessageSchema
+  WorkspaceTreeUpdatedMessageSchema,
+  ContainerTelemetryMessageSchema
 ]);
 
 export type TerminalAttachMessage = z.infer<typeof TerminalAttachMessageSchema>;
@@ -289,5 +323,7 @@ export type WorkspaceTreeUpdatedMessage = {
   workspaceId: string;
   tree: FileTreeDto[];
 };
+export type ContainerTelemetryDto = z.infer<typeof ContainerTelemetryMessageSchema>;
+export type ContainerTelemetryMessage = ContainerTelemetryDto;
 export type WsClientMessage = z.infer<typeof WsClientMessageSchema>;
 export type WsServerMessage = z.infer<typeof WsServerMessageSchema>;

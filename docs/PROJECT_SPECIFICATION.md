@@ -105,7 +105,7 @@ The Distributed Cloud IDE resolves each barrier with a purpose-built architectur
 - **FR-07 `[v1.0 Implemented]`**: Users shall list hierarchical file metadata (`GET /workspaces/:id/files`), read persisted file contents up to `1 MB` with binary detection (`GET /workspaces/:id/files/*path`), create files/directories (`POST /workspaces/:id/files`), save edits (`PUT /workspaces/:id/files/*path`), rename (`PATCH /workspaces/:id/files/rename`), and delete (`DELETE /workspaces/:id/files/*path`).
 - **FR-08 `[v1.0 Implemented]`**: Backend `chokidar` watchers (`WorkspaceWatcherManager`) shall monitor active workspaces (ignoring `.git` and `node_modules`) with a `300 ms` debounce, syncing terminal-created/deleted files into MongoDB `FileNode` records and broadcasting `workspace:tree-updated` over WebSocket.
 - **FR-09 `[v1.0 Implemented]`**: The frontend `FileExplorer` shall virtualize expanded tree rows (`ROW_HEIGHT = 27px`, overscan `6`) and provide a `Ctrl/Cmd+P` fuzzy `QuickOpenModal`.
-- **FR-10 `[v2.0 Planned]`**: Users shall instantiate workspaces from a curated **Workspace Template Gallery** (`GET /templates`, `POST /workspaces` with `templateId` cloning starter files).
+- **FR-10 `[v1.0 Implemented — Option A]`**: Users shall instantiate workspaces from a curated **Workspace Template Gallery** (`GET /workspaces/templates`, `POST /workspaces` with `templateId` seeding `blank`, `python-starter`, `node-starter`, or `cpp-starter` files atomically).
 
 ### 5.3 Workspace RBAC & Collaboration
 - **FR-11 `[v1.0 Implemented]`**: Workspace owners shall invite registered users by email with `editor` or `viewer` role (`POST /workspaces/:id/collaborators`) and remove collaborators (`DELETE /workspaces/:id/collaborators/:userId`), with a frontend **Share** modal and shareable URL (`/?workspace=<id>`).
@@ -116,7 +116,7 @@ The Distributed Cloud IDE resolves each barrier with a purpose-built architectur
 - **FR-14 `[v1.0 Implemented]`**: Editors and owners shall execute `.py`, `.js`/`.mjs`/`.cjs`, `.cpp`/`.cc`/`.cxx`, and `.sh`/`.bash` files in isolated Docker containers (`exec:start` WS or `POST /internal/execute`), streaming real-time `exec:stdout`, `exec:stderr`, and `exec:exit` (`exitCode`, `durationMs`, `timedOut`, `oomKilled`).
 - **FR-15 `[v1.0 Implemented]`**: Editors and owners shall attach to an interactive TTY `/bin/bash` container via `@xterm/xterm` (`terminal:attach`, `terminal:input`, `terminal:resize`), with `60s` disconnect grace reuse (`TERMINAL_RECONNECT_GRACE_MS`) and `50 KB` `CircularRingBuffer` replay (`terminal:replay`).
 - **FR-16 `[v1.0 Implemented]`**: Users shall execute Python (Pyodide) and JavaScript (isolated Blob Web Worker) directly in the browser via the **Browser Wasm** target or automatic fallback when offline.
-- **FR-17 `[v2.0 Planned]`**: Live Container CPU/RAM Telemetry Bar streaming cgroup stats (`docker stats` / `GET /ws` telemetry frames) into the IDE statusbar.
+- **FR-17 `[v1.0 Implemented — Option A]`**: Live Container CPU/RAM Telemetry Bar (`ContainerTelemetryMonitor` polling `container.stats({ stream: false })` every `2000ms`) streaming `container:telemetry` (`cpuPercent`, `memoryUsageMb`, `pidsCurrent`) into the IDE statusbar.
 - **FR-18 `[v2.0 Planned]`**: AI Error Fixer sending `stderr` + active file context to an LLM endpoint to propose an inline Monaco diff patch.
 - **FR-19 `[v2.0 Planned]`**: University Lab Auto-Grader executing hidden test cases against student workspaces and recording pass/fail scores.
 

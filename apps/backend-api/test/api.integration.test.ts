@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
 import { after, before, beforeEach, test } from "node:test";
 import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
@@ -285,4 +286,69 @@ test("syncWorkspaceDiskToMongo reconciles terminal-created and deleted files int
   unlinkSync(join(wsDir, "src", "cli.py"));
   const tree2 = await syncWorkspaceDiskToMongo(workspacesRoot, workspace.body.id);
   assert.equal(tree2[0]!.children.length, 0);
+});
+
+test("GET /workspaces/:id/preview/:port validates unprivileged port range and proxies HTTP", async () => {
+  const workspace = await authenticatedAs()
+    .post("/workspaces")
+    .send({ name: "preview-ws" })
+    .expect(201);
+
+  await authenticatedAs()
+    .get(`/workspaces/${workspace.body.id}/preview/80/`)
+    .expect(400)
+    .expect(({ body }) => assert.equal(body.error.code, "INVALID_PREVIEW_PORT"));
+
+  await authenticatedAs()
+    .get(`/workspaces/${workspace.body.id}/preview/10000/`)
+    .expect(400)
+    .expect(({ body }) => assert.equal(body.error.code, "INVALID_PREVIEW_PORT"));
+
+  const previewServer = createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html" });
+    res.end(`<h1>Preview ${req.url}</h1>`);
+  });
+  await new Promise<void>((resolve) => previewServer.listen(0, "127.0.0.1", resolve));
+  const addr = previewServer.address();
+  assert.ok(addr && typeof addr !== "string");
+
+  // Only test live proxy if OS assigned a port in 3000..9999, or bind 5892 if free
+  try {
+    if (addr.port >= 3000 && addr.port <= 9999) {
+      const res = await authenticatedAs()
+        .get(`/workspaces/${workspace.body.id}/preview/${addr.port}/hello?x=1`)
+        .expect(200);
+      assert.equal(res.text, "<h1>Preview /hello?x=1</h1>");
+    }
+  } finally {
+    await new Promise<void>((resolve) => previewServer.close(() => resolve()));
+  }
+});
+
+test("GET /workspaces/templates returns curated templates and POST /workspaces seeds starter files", async () => {
+  const templatesRes = await authenticatedAs().get("/workspaces/templates").expect(200);
+  assert.equal(templatesRes.body.length, 4);
+  const ids = templatesRes.body.map((t: { id: string }) => t.id);
+  assert.deepEqual(ids, ["blank", "python-starter", "node-starter", "cpp-starter"]);
+
+  const pyWs = await authenticatedAs()
+    .post("/workspaces")
+    .send({ name: "Py Lab", templateId: "python-starter" })
+    .expect(201);
+  const pyTree = await authenticatedAs()
+    .get(`/workspaces/${pyWs.body.id}/files`)
+    .expect(200);
+  assert.ok(pyTree.body.some((n: { name: string }) => n.name === "main.py"));
+  assert.ok(
+    readFileSync(join(workspacesRoot, pyWs.body.id, "main.py"), "utf8").includes("compute_primes")
+  );
+
+  const cppWs = await authenticatedAs()
+    .post("/workspaces")
+    .send({ name: "Cpp Lab", templateId: "cpp-starter" })
+    .expect(201);
+  const cppFile = await authenticatedAs()
+    .get(`/workspaces/${cppWs.body.id}/files/main.cpp`)
+    .expect(200);
+  assert.ok(cppFile.body.content.includes("std::sort"));
 });

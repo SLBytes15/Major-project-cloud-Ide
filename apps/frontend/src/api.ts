@@ -4,6 +4,7 @@ import type {
   FileContentDto,
   FileNodeDto,
   FileTreeDto,
+  TemplateSummaryDto,
   UserDto,
   WorkspaceDto
 } from "@cloud-ide/shared";
@@ -20,8 +21,9 @@ export class ApiClientError extends Error {
 
 export interface ApiClient {
   getMe(): Promise<UserDto>;
+  listTemplates(): Promise<TemplateSummaryDto[]>;
   listWorkspaces(): Promise<WorkspaceDto[]>;
-  createWorkspace(name: string): Promise<WorkspaceDto>;
+  createWorkspace(name: string, templateId?: string): Promise<WorkspaceDto>;
   deleteWorkspace(workspaceId: string): Promise<void>;
   addCollaborator(
     workspaceId: string,
@@ -83,11 +85,12 @@ export function createApiClient(token: string, basePath = "/api"): ApiClient {
 
   return {
     getMe: () => send<UserDto>("/auth/me"),
+    listTemplates: () => send<TemplateSummaryDto[]>("/workspaces/templates"),
     listWorkspaces: () => send<WorkspaceDto[]>("/workspaces"),
-    createWorkspace: (name) =>
+    createWorkspace: (name, templateId) =>
       send<WorkspaceDto>("/workspaces", {
         method: "POST",
-        body: JSON.stringify({ name })
+        body: JSON.stringify({ name, ...(templateId ? { templateId } : {}) })
       }),
     deleteWorkspace: async (workspaceId) => {
       await send<void>(`/workspaces/${encodeURIComponent(workspaceId)}`, {
