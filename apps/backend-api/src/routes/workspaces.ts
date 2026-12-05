@@ -1,6 +1,10 @@
+import fs from "node:fs";
+import path from "node:path";
 import { Router } from "express";
 import {
   AddCollaboratorRequestSchema,
+  AiChatRequestSchema,
+  AiCompleteRequestSchema,
   CreateFileNodeRequestSchema,
   CreateWorkspaceRequestSchema,
   RenameFileNodeRequestSchema,
@@ -34,6 +38,8 @@ import {
   writeFileOnDisk
 } from "../services/workspace-files.js";
 import { findCuratedTemplate, WORKSPACE_TEMPLATES } from "../templates.js";
+import { createGitRouter } from "./git.js";
+import { generateAgentReply, generateInlineCompletion, type AiOverrideConfig } from "../services/aiProvider.js";
 
 type FileNodeDocument = ReturnType<typeof FileNode.hydrate>;
 
@@ -277,7 +283,7 @@ export function createWorkspaceRouter(workspacesRoot: string): Router {
   ) => {
     const id = String(request.params.id ?? "");
     const rawPort = String(request.params.port ?? "");
-    await findWorkspaceWithRole(id, request.userId, "viewer");
+    const { workspace } = await findWorkspaceWithRole(id, request.userId, "viewer");
 
     const port = Number.parseInt(rawPort, 10);
     if (!/^\d+$/.test(rawPort) || port < 3000 || port > 9999) {
@@ -294,19 +300,41 @@ export function createWorkspaceRouter(workspacesRoot: string): Router {
       : typeof rawSubpath === "string"
         ? rawSubpath
         : "";
-    const queryIndex = request.originalUrl.indexOf("?");
-    const query = queryIndex >= 0 ? request.originalUrl.slice(queryIndex) : "";
+
+    const forwardedParams = new URLSearchParams();
+    for (const [key, value] of Object.entries(request.query)) {
+      if (key === "token" || key === "entry") continue;
+      if (typeof value === "string") {
+        forwardedParams.append(key, value);
+      } else if (Array.isArray(value)) {
+        for (const item of value) {
+          if (typeof item === "string") forwardedParams.append(key, item);
+        }
+      }
+    }
+    const queryString = forwardedParams.toString();
+    const query = queryString ? `?${queryString}` : "";
 
     // Confine target host to local/sandbox network; never accept user-supplied hosts (SSRF guard).
     const targetHost = process.env.PREVIEW_TARGET_HOST ?? "127.0.0.1";
     const targetUrl = `http://${targetHost}:${port}/${subpath}${query}`;
 
     try {
+      const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body !== undefined;
       const upstream = await fetch(targetUrl, {
         method: request.method,
         headers: {
-          accept: request.get("accept") ?? "*/*"
-        }
+          accept: request.get("accept") ?? "*/*",
+          ...(hasBody ? { "content-type": request.get("content-type") ?? "application/json" } : {})
+        },
+        ...(hasBody
+          ? {
+              body:
+                typeof request.body === "string"
+                  ? request.body
+                  : JSON.stringify(request.body)
+            }
+          : {})
       });
       response.status(upstream.status);
       const contentType = upstream.headers.get("content-type");
@@ -316,16 +344,51 @@ export function createWorkspaceRouter(workspacesRoot: string): Router {
       const body = Buffer.from(await upstream.arrayBuffer());
       response.send(body);
     } catch {
-      throw new ApiError(
-        502,
-        "PREVIEW_UNAVAILABLE",
-        `No preview server is reachable on port ${port}`
+      const staticServed = tryServeStaticPreviewFile(
+        workspacesRoot,
+        workspace._id.toString(),
+        subpath,
+        typeof request.query.entry === "string" ? request.query.entry : undefined,
+        response
       );
+      if (!staticServed) {
+        throw new ApiError(
+          502,
+          "PREVIEW_UNAVAILABLE",
+          `No preview server is reachable on port ${port}`
+        );
+      }
     }
   };
 
-  router.get("/:id/preview/:port", handlePreviewProxy);
-  router.get("/:id/preview/:port/*subpath", handlePreviewProxy);
+  router.all("/:id/preview/:port", handlePreviewProxy);
+  router.all("/:id/preview/:port/*subpath", handlePreviewProxy);
+  router.use("/:id/git", createGitRouter(workspacesRoot));
+
+  const readAiOverride = (request: import("express").Request): AiOverrideConfig => {
+    const provider = request.get("x-ai-provider");
+    const apiKey = request.get("x-ai-api-key");
+    const model = request.get("x-ai-model");
+    return {
+      ...(provider ? { provider } : {}),
+      ...(apiKey ? { apiKey } : {}),
+      ...(model ? { model } : {})
+    };
+  };
+
+  router.post("/:id/ai/complete", async (request, response) => {
+    await findWorkspaceWithRole(String(request.params.id ?? ""), request.userId, "editor");
+    const input = AiCompleteRequestSchema.parse(request.body);
+    const result = await generateInlineCompletion(input, readAiOverride(request));
+    response.json(result);
+  });
+
+  router.post("/:id/ai/chat", async (request, response) => {
+    await findWorkspaceWithRole(String(request.params.id ?? ""), request.userId, "editor");
+    const input = AiChatRequestSchema.parse(request.body);
+    const result = await generateAgentReply(input, readAiOverride(request));
+    response.json(result);
+  });
 
   return router;
 }
@@ -348,7 +411,7 @@ function resolveMemberRole(
   return null;
 }
 
-async function findWorkspaceWithRole(id: string, userId: string, minRole: WorkspaceRole) {
+export async function findWorkspaceWithRole(id: string, userId: string, minRole: WorkspaceRole) {
   if (!/^[a-f\d]{24}$/i.test(id)) {
     throw new ApiError(404, "NOT_FOUND", "Workspace was not found");
   }
@@ -502,4 +565,81 @@ function buildFileTree(nodes: FileNodeDto[]): FileTreeDto[] {
     parent.children.push(treeNode);
   }
   return roots;
+}
+
+const PREVIEW_CONTENT_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".txt": "text/plain; charset=utf-8"
+};
+
+function tryServeStaticPreviewFile(
+  workspacesRoot: string,
+  workspaceId: string,
+  subpath: string,
+  entryParam: string | undefined,
+  response: import("express").Response
+): boolean {
+  let workspaceDir: string;
+  try {
+    workspaceDir = assertWorkspaceDirectory(workspacesRoot, workspaceId);
+  } catch {
+    return false;
+  }
+
+  let targetRelativePath = subpath.replace(/^\/+/, "");
+  if (!targetRelativePath) {
+    if (entryParam && entryParam.trim().length > 0) {
+      targetRelativePath = entryParam.trim().replace(/^\/+/, "");
+    } else if (fs.existsSync(path.join(workspaceDir, "index.html"))) {
+      targetRelativePath = "index.html";
+    } else {
+      const rootHtml = fs
+        .readdirSync(workspaceDir)
+        .filter((name) => name.toLowerCase().endsWith(".html") || name.toLowerCase().endsWith(".htm"))
+        .sort()[0];
+      if (!rootHtml) {
+        return false;
+      }
+      targetRelativePath = rootHtml;
+    }
+  }
+
+  let segments: string[];
+  try {
+    segments = parseRelativePath(targetRelativePath);
+  } catch {
+    return false;
+  }
+
+  const candidatePath = path.resolve(workspaceDir, ...segments);
+  if (!fs.existsSync(candidatePath)) {
+    return false;
+  }
+
+  const realCandidate = fs.realpathSync(candidatePath);
+  const realRoot = fs.realpathSync(workspaceDir);
+  if (realCandidate !== realRoot && !realCandidate.startsWith(`${realRoot}${path.sep}`)) {
+    return false;
+  }
+  const stat = fs.statSync(realCandidate);
+  if (!stat.isFile()) {
+    return false;
+  }
+
+  const ext = path.extname(realCandidate).toLowerCase();
+  response.status(200);
+  response.setHeader("Content-Type", PREVIEW_CONTENT_TYPES[ext] ?? "application/octet-stream");
+  response.send(fs.readFileSync(realCandidate));
+  return true;
 }

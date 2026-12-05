@@ -352,3 +352,251 @@ test("GET /workspaces/templates returns curated templates and POST /workspaces s
     .expect(200);
   assert.ok(cppFile.body.content.includes("std::sort"));
 });
+
+test("preview endpoint authenticates via ?token= and serves static HTML/CSS files when no server is bound", async () => {
+  const ws = await authenticatedAs()
+    .post("/workspaces")
+    .send({ name: "Static Web" })
+    .expect(201);
+
+  await authenticatedAs()
+    .post(`/workspaces/${ws.body.id}/files`)
+    .send({ parentId: null, name: "hello.html", kind: "file", content: "<h1>Hello</h1>" })
+    .expect(201);
+  await authenticatedAs()
+    .post(`/workspaces/${ws.body.id}/files`)
+    .send({ parentId: null, name: "style.css", kind: "file", content: "h1 { color: red; }" })
+    .expect(201);
+
+  const app = createApp({ jwtSecret, workspacesRoot });
+  const token = tokenFor(ownerId);
+
+  await request(app)
+    .get(`/workspaces/${ws.body.id}/preview/5999/`)
+    .expect(401);
+
+  const htmlRes = await request(app)
+    .get(`/workspaces/${ws.body.id}/preview/5999/?token=${encodeURIComponent(token)}&entry=hello.html`)
+    .expect(200);
+  assert.match(htmlRes.headers["content-type"] ?? "", /text\/html/);
+  assert.equal(htmlRes.text, "<h1>Hello</h1>");
+
+  const setCookie = htmlRes.headers["set-cookie"];
+  assert.ok(Array.isArray(setCookie) && setCookie.some((c) => c.startsWith("preview_token=")));
+
+  const cssRes = await request(app)
+    .get(`/workspaces/${ws.body.id}/preview/5999/style.css`)
+    .set("Cookie", `preview_token=${token}`)
+    .expect(200);
+  assert.match(cssRes.headers["content-type"] ?? "", /text\/css/);
+  assert.equal(cssRes.text, "h1 { color: red; }");
+});
+
+test("Git endpoints support init, status, commit, and branch creation", async () => {
+  const ws = await authenticatedAs()
+    .post("/workspaces")
+    .send({ name: "Git Repo" })
+    .expect(201);
+
+  const initialStatus = await authenticatedAs()
+    .get(`/workspaces/${ws.body.id}/git/status`)
+    .expect(200);
+  assert.equal(initialStatus.body.initialized, false);
+
+  await authenticatedAs()
+    .post(`/workspaces/${ws.body.id}/files`)
+    .send({ parentId: null, name: "app.ts", kind: "file", content: "export const v = 1;\n" })
+    .expect(201);
+
+  const initRes = await authenticatedAs()
+    .post(`/workspaces/${ws.body.id}/git/init`)
+    .expect(200);
+  assert.equal(initRes.body.initialized, true);
+  assert.equal(initRes.body.branch, "main");
+  assert.ok(initRes.body.files.some((f: { path: string; status: string }) => f.path === "app.ts" && f.status === "untracked"));
+
+  const commitRes = await authenticatedAs()
+    .post(`/workspaces/${ws.body.id}/git/commit`)
+    .send({ message: "Initial commit", authorName: "Ada", authorEmail: "ada@example.com" })
+    .expect(200);
+  assert.equal(commitRes.body.files.length, 0);
+  assert.equal(commitRes.body.commits.length, 1);
+  assert.equal(commitRes.body.commits[0].message, "Initial commit");
+
+  const branchRes = await authenticatedAs()
+    .post(`/workspaces/${ws.body.id}/git/branch`)
+    .send({ name: "feature/ui", checkout: true })
+    .expect(200);
+  assert.equal(branchRes.body.branch, "feature/ui");
+  assert.ok(branchRes.body.branches.includes("feature/ui"));
+});
+
+test("AI complete and chat endpoints support Gemini & BYOK overrides", async () => {
+  const ws = await authenticatedAs()
+    .post("/workspaces")
+    .send({ name: "AI Lab" })
+    .expect(201);
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      systemInstruction?: { parts?: Array<{ text?: string }> };
+    };
+    const isBuild = body.systemInstruction?.parts?.[0]?.text?.includes("Build mode");
+    const text = isBuild
+      ? JSON.stringify({
+          reply: "Added greeting helper.",
+          proposedEdits: [
+            { path: "greet.ts", content: "export const hi = () => 'hi';\n", summary: "Create greet.ts" }
+          ],
+          suggestedCommands: ["node greet.ts"]
+        })
+      : "```ts\nreturn a + b;\n```";
+
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text }] } }]
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const completeRes = await authenticatedAs()
+      .post(`/workspaces/${ws.body.id}/ai/complete`)
+      .set("x-ai-api-key", "test-gemini-key")
+      .send({
+        filePath: "math.ts",
+        language: "typescript",
+        prefix: "function add(a: number, b: number) {\n  ",
+        suffix: "\n}"
+      })
+      .expect(200);
+    assert.equal(completeRes.body.provider, "gemini");
+    assert.equal(completeRes.body.completion, "return a + b;");
+
+    const chatRes = await authenticatedAs()
+      .post(`/workspaces/${ws.body.id}/ai/chat`)
+      .set("x-ai-api-key", "test-gemini-key")
+      .send({
+        message: "Create a greeting helper",
+        mode: "build",
+        workspaceFiles: ["math.ts"]
+      })
+      .expect(200);
+    assert.equal(chatRes.body.reply, "Added greeting helper.");
+    assert.equal(chatRes.body.proposedEdits?.[0]?.path, "greet.ts");
+    assert.deepEqual(chatRes.body.suggestedCommands, ["node greet.ts"]);
+
+    // Verify 503 fallback to secondary Gemini model
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      if (String(url).includes("gemini-2.5-flash:")) {
+        return new Response(
+          JSON.stringify({ error: { code: 503, message: "High demand", status: "UNAVAILABLE" } }),
+          { status: 503, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: "fallback ok" }] } }]
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch;
+
+    const fallbackRes = await authenticatedAs()
+      .post(`/workspaces/${ws.body.id}/ai/complete`)
+      .set("x-ai-api-key", "test-gemini-key")
+      .send({
+        filePath: "math.ts",
+        language: "typescript",
+        prefix: "const x = ",
+        suffix: ";"
+      })
+      .expect(200);
+    assert.equal(fallbackRes.body.model, "gemini-2.0-flash");
+    assert.equal(fallbackRes.body.completion, "fallback ok");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("OAuth2 providers, state cookie validation, and GitHub/Google callback JWT redirect", async () => {
+  const app = createApp({ jwtSecret, workspacesRoot });
+
+  const prevGhId = process.env.GITHUB_CLIENT_ID;
+  const prevGhSecret = process.env.GITHUB_CLIENT_SECRET;
+  const prevGoogleId = process.env.GOOGLE_CLIENT_ID;
+  const prevGoogleSecret = process.env.GOOGLE_CLIENT_SECRET;
+  const originalFetch = globalThis.fetch;
+
+  try {
+    delete process.env.GITHUB_CLIENT_ID;
+    delete process.env.GITHUB_CLIENT_SECRET;
+    delete process.env.GOOGLE_CLIENT_ID;
+    delete process.env.GOOGLE_CLIENT_SECRET;
+
+    const unconfigured = await request(app).get("/auth/providers").expect(200);
+    assert.deepEqual(unconfigured.body, { github: false, google: false });
+
+    await request(app).get("/auth/oauth/github").expect(501);
+
+    process.env.GITHUB_CLIENT_ID = "gh-client";
+    process.env.GITHUB_CLIENT_SECRET = "gh-secret";
+    process.env.GOOGLE_CLIENT_ID = "google-client";
+    process.env.GOOGLE_CLIENT_SECRET = "google-secret";
+
+    const configured = await request(app).get("/auth/providers").expect(200);
+    assert.deepEqual(configured.body, { github: true, google: true });
+
+    const authRedirect = await request(app).get("/auth/oauth/github").expect(302);
+    const location = authRedirect.headers.location ?? "";
+    assert.ok(location.startsWith("https://github.com/login/oauth/authorize?"));
+    const state = new URL(location).searchParams.get("state") ?? "";
+    assert.ok(state.length >= 32);
+
+    // Reject missing/mismatched state cookie
+    const badStateRes = await request(app)
+      .get(`/auth/oauth/github/callback?code=abc&state=${state}`)
+      .expect(302);
+    assert.ok((badStateRes.headers.location ?? "").includes("auth_error="));
+
+    // Mock GitHub token + user + emails fetch
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      const target = String(url);
+      if (target.includes("github.com/login/oauth/access_token")) {
+        return new Response(JSON.stringify({ access_token: "gh-tok" }), { status: 200 });
+      }
+      if (target.includes("api.github.com/user/emails")) {
+        return new Response(
+          JSON.stringify([{ email: "octocat@example.com", primary: true, verified: true }]),
+          { status: 200 }
+        );
+      }
+      if (target.includes("api.github.com/user")) {
+        return new Response(JSON.stringify({ id: 42, login: "octocat", name: "Octo Cat" }), {
+          status: 200
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    }) as typeof fetch;
+
+    const cbRes = await request(app)
+      .get(`/auth/oauth/github/callback?code=valid-code&state=${state}`)
+      .set("Cookie", `oauth_state=${state}`)
+      .expect(302);
+    const cbLocation = cbRes.headers.location ?? "";
+    assert.ok(cbLocation.startsWith("/?auth_token="));
+    assert.ok(cbLocation.includes("auth_provider=github"));
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevGhId !== undefined) process.env.GITHUB_CLIENT_ID = prevGhId;
+    else delete process.env.GITHUB_CLIENT_ID;
+    if (prevGhSecret !== undefined) process.env.GITHUB_CLIENT_SECRET = prevGhSecret;
+    else delete process.env.GITHUB_CLIENT_SECRET;
+    if (prevGoogleId !== undefined) process.env.GOOGLE_CLIENT_ID = prevGoogleId;
+    else delete process.env.GOOGLE_CLIENT_ID;
+    if (prevGoogleSecret !== undefined) process.env.GOOGLE_CLIENT_SECRET = prevGoogleSecret;
+    else delete process.env.GOOGLE_CLIENT_SECRET;
+  }
+});

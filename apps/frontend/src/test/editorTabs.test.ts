@@ -3,6 +3,7 @@ import type { FileNodeDto } from "@cloud-ide/shared";
 import {
   detectLanguage,
   editorTabsReducer,
+  getFileBadge,
   initialEditorTabsState,
   isTabDirty,
   type EditorTab
@@ -104,6 +105,7 @@ describe("Monaco language selection", () => {
     ["file.ts", "typescript"],
     ["file.tsx", "typescript"],
     ["file.js", "javascript"],
+    ["file.jsx", "javascript"],
     ["file.py", "python"],
     ["file.cpp", "cpp"],
     ["file.c", "c"],
@@ -115,6 +117,21 @@ describe("Monaco language selection", () => {
     ["file.sh", "shell"]
   ])("maps %s to %s", (fileName, language) => {
     expect(detectLanguage(fileName)).toBe(language);
+  });
+
+  it.each([
+    ["index.html", "HTML", "badge-html"],
+    ["styles.css", "CSS", "badge-css"],
+    ["app.js", "JS", "badge-js"],
+    ["App.jsx", "JSX", "badge-js"],
+    ["main.ts", "TS", "badge-ts"],
+    ["App.tsx", "TSX", "badge-ts"],
+    ["main.py", "PY", "badge-py"],
+    ["main.cpp", "C++", "badge-cpp"],
+    ["package.json", "{}", "badge-json"],
+    ["README.md", "MD", "badge-md"]
+  ])("maps %s to file badge %s", (fileName, label, className) => {
+    expect(getFileBadge(fileName)).toEqual({ label, className });
   });
 
   it("falls back to plaintext for unknown extensions", () => {

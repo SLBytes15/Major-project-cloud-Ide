@@ -22,6 +22,14 @@ services:
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET to at least 32 characters}
       WORKSPACES_ROOT: /workspace-data
       EXECUTION_SERVICE_WS_URL: ws://execution-service:4001/ws
+      AI_PROVIDER: ${AI_PROVIDER:-gemini}
+      AI_MODEL: ${AI_MODEL:-gemini-2.5-flash}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      OAUTH_REDIRECT_BASE_URL: ${OAUTH_REDIRECT_BASE_URL:-http://localhost:8080}
     depends_on:
       mongo:
         condition: service_healthy

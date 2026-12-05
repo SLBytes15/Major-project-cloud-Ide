@@ -121,17 +121,66 @@ export function detectLanguage(fileName: string): string {
     ts: "typescript",
     tsx: "typescript",
     js: "javascript",
+    jsx: "javascript",
     py: "python",
     cpp: "cpp",
+    cc: "cpp",
     c: "c",
     go: "go",
     json: "json",
     md: "markdown",
     html: "html",
+    htm: "html",
     css: "css",
     sh: "shell"
   };
   return languages[extension] ?? "plaintext";
+}
+
+export interface FileBadge {
+  label: string;
+  className: string;
+}
+
+export function getFileBadge(fileName: string): FileBadge {
+  const extension = fileName.toLowerCase().split(".").pop() ?? "";
+  switch (extension) {
+    case "html":
+    case "htm":
+      return { label: "HTML", className: "badge-html" };
+    case "css":
+    case "scss":
+      return { label: "CSS", className: "badge-css" };
+    case "js":
+    case "mjs":
+    case "cjs":
+      return { label: "JS", className: "badge-js" };
+    case "jsx":
+      return { label: "JSX", className: "badge-js" };
+    case "ts":
+      return { label: "TS", className: "badge-ts" };
+    case "tsx":
+      return { label: "TSX", className: "badge-ts" };
+    case "py":
+      return { label: "PY", className: "badge-py" };
+    case "cpp":
+    case "cc":
+    case "cxx":
+    case "hpp":
+    case "h":
+      return { label: "C++", className: "badge-cpp" };
+    case "c":
+      return { label: "C", className: "badge-cpp" };
+    case "json":
+      return { label: "{}", className: "badge-json" };
+    case "md":
+      return { label: "MD", className: "badge-md" };
+    case "sh":
+    case "bash":
+      return { label: "SH", className: "badge-sh" };
+    default:
+      return { label: "FILE", className: "badge-default" };
+  }
 }
 
 export function parsePreviewPort(raw: string): number | null {

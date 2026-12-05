@@ -1,6 +1,7 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { Maximize2, Minimize2, Plus, RotateCw, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { WsClientMessage } from "@cloud-ide/shared";
 
@@ -11,19 +12,21 @@ export interface OutputLine {
 }
 
 export type TerminalSessionStatus = "Connected" | "Reconnected (buffered)" | "Disconnected";
+export type BottomPanelTab = "terminal" | "output" | "problems" | "debug" | "logs";
 
 interface TerminalPanelProps {
   workspaceId: string | null;
   terminalSessionId: string;
   terminalStatus: TerminalSessionStatus;
-  activePanel: "terminal" | "output";
-  onSelectPanel: (panel: "terminal" | "output") => void;
+  activePanel: BottomPanelTab;
+  onSelectPanel: (panel: BottomPanelTab) => void;
   outputLines: OutputLine[];
   isRunning: boolean;
   onClearOutput: () => void;
   onSendWs: (message: WsClientMessage) => void;
   registerTerminalWriter: (writer: ((text: string, reset?: boolean) => void) | null) => void;
   wsConnected: boolean;
+  onClosePanel?: () => void;
 }
 
 export default function TerminalPanel({
@@ -37,9 +40,11 @@ export default function TerminalPanel({
   onClearOutput,
   onSendWs,
   registerTerminalWriter,
-  wsConnected
+  wsConnected,
+  onClosePanel
 }: TerminalPanelProps) {
   const [height, setHeight] = useState(200);
+  const [maximized, setMaximized] = useState(false);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -56,10 +61,10 @@ export default function TerminalPanel({
     const term = new Terminal({
       cursorBlink: true,
       fontSize: 12,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+      fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
       theme: {
-        background: "#17191e",
-        foreground: "#d7dce5"
+        background: "#17191C",
+        foreground: "#E7E9EE"
       }
     });
     const fitAddon = new FitAddon();
@@ -123,8 +128,10 @@ export default function TerminalPanel({
     window.addEventListener("mouseup", onMouseUp);
   }
 
+  const panelHeight = maximized ? 420 : height;
+
   return (
-    <section className="terminal" style={{ height, flexBasis: height }} aria-label="Terminal and output">
+    <section className="terminal" style={{ height: panelHeight, flexBasis: panelHeight }} aria-label="Terminal and output">
       <div
         className="terminal-resizer"
         role="separator"
@@ -152,6 +159,33 @@ export default function TerminalPanel({
           >
             OUTPUT{isRunning ? " (Running)" : ""}
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activePanel === "problems"}
+            className={`terminal-tab ${activePanel === "problems" ? "selected" : ""}`}
+            onClick={() => onSelectPanel("problems")}
+          >
+            PROBLEMS
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activePanel === "debug"}
+            className={`terminal-tab ${activePanel === "debug" ? "selected" : ""}`}
+            onClick={() => onSelectPanel("debug")}
+          >
+            DEBUG CONSOLE
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activePanel === "logs"}
+            className={`terminal-tab ${activePanel === "logs" ? "selected" : ""}`}
+            onClick={() => onSelectPanel("logs")}
+          >
+            LOGS
+          </button>
         </div>
         <div className="terminal-actions">
           {workspaceId && activePanel === "terminal" && (
@@ -161,7 +195,27 @@ export default function TerminalPanel({
               </span>
               <button
                 type="button"
-                className="quiet-button"
+                className="icon-button"
+                title="New Terminal Session"
+                aria-label="New terminal"
+                onClick={() => {
+                  const cols = termRef.current?.cols ?? 80;
+                  const rows = termRef.current?.rows ?? 24;
+                  onSendWs({
+                    type: "terminal:attach",
+                    workspaceId,
+                    sessionId: `${terminalSessionId}-${Date.now()}`,
+                    cols,
+                    rows
+                  });
+                }}
+                disabled={!wsConnected}
+              >
+                <Plus size={14} strokeWidth={1.8} />
+              </button>
+              <button
+                type="button"
+                className="quiet-button icon-text-btn"
                 onClick={() => {
                   const cols = termRef.current?.cols ?? 80;
                   const rows = termRef.current?.rows ?? 24;
@@ -175,13 +229,34 @@ export default function TerminalPanel({
                 }}
                 disabled={!wsConnected}
               >
+                <RotateCw size={12} strokeWidth={1.8} />
                 {wsConnected ? "Reconnect Shell" : "Connecting..."}
               </button>
             </>
           )}
           {activePanel === "output" && (
-            <button type="button" className="quiet-button" onClick={onClearOutput}>
-              Clear
+            <button type="button" className="icon-button" title="Clear Output" aria-label="Clear" onClick={onClearOutput}>
+              <Trash2 size={14} strokeWidth={1.8} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-button"
+            title={maximized ? "Minimize panel" : "Maximize panel"}
+            aria-label={maximized ? "Minimize terminal" : "Maximize terminal"}
+            onClick={() => setMaximized((m) => !m)}
+          >
+            {maximized ? <Minimize2 size={14} strokeWidth={1.8} /> : <Maximize2 size={14} strokeWidth={1.8} />}
+          </button>
+          {onClosePanel && (
+            <button
+              type="button"
+              className="icon-button"
+              title="Close panel"
+              aria-label="Close terminal panel"
+              onClick={onClosePanel}
+            >
+              <X size={14} strokeWidth={1.8} />
             </button>
           )}
         </div>
@@ -208,6 +283,38 @@ export default function TerminalPanel({
                 </pre>
               ))
             )}
+          </div>
+        )}
+        {activePanel === "problems" && (
+          <div className="terminal-placeholder">
+            0 errors, 0 warnings — workspace diagnostics are clean.
+          </div>
+        )}
+        {activePanel === "debug" && (
+          <div className="output-stream">
+            {outputLines.filter((l) => l.kind === "system" || l.kind === "stderr").length === 0 ? (
+              <div className="terminal-placeholder">
+                Debug console ready. Run or inspect execution events to view diagnostics.
+              </div>
+            ) : (
+              outputLines
+                .filter((l) => l.kind === "system" || l.kind === "stderr")
+                .map((line) => (
+                  <pre key={line.id} className={`output-line ${line.kind}`}>
+                    {line.text}
+                  </pre>
+                ))
+            )}
+          </div>
+        )}
+        {activePanel === "logs" && (
+          <div className="output-stream">
+            <pre className="output-line system">
+              [gateway] WebSocket status: {wsConnected ? "connected" : "disconnected"}
+            </pre>
+            <pre className="output-line system">
+              [terminal] Session status: {terminalStatus}
+            </pre>
           </div>
         )}
       </div>

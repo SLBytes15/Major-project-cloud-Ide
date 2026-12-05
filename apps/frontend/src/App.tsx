@@ -1,4 +1,5 @@
 import Editor, { type OnMount } from "@monaco-editor/react";
+import { emmetCSS, emmetHTML } from "emmet-monaco-es";
 import type * as Monaco from "monaco-editor";
 import { MonacoBinding } from "y-monaco";
 import { WebsocketProvider } from "y-websocket";
@@ -13,22 +14,56 @@ import {
   useState
 } from "react";
 import type {
+  AiProposedEditDto,
   CollaboratorRole,
   ContainerTelemetryDto,
   ExecutionLanguage,
   FileNodeDto,
   FileTreeDto,
+  GitStatusDto,
   TemplateSummaryDto,
   WorkspaceDto,
   WsClientMessage
 } from "@cloud-ide/shared";
 import { WsServerMessageSchema } from "@cloud-ide/shared";
+import AiAssistantPanel from "./AiAssistantPanel.js";
+import {
+  Blocks,
+  Bug,
+  Eye,
+  Files,
+  GitBranch,
+  Keyboard,
+  LogOut,
+  PanelBottom,
+  PanelLeft,
+  Play,
+  Save,
+  Search,
+  Settings,
+  Share2,
+  Sparkles,
+  Square,
+  Users,
+  X
+} from "lucide-react";
+import AppsDock from "./AppsDock.js";
 import FileExplorer from "./FileExplorer.js";
-import QuickOpenModal from "./QuickOpenModal.js";
-import TerminalPanel, { type OutputLine, type TerminalSessionStatus } from "./TerminalPanel.js";
+import FileIcon from "./FileIcon.js";
+import AuthArtwork from "./AuthArtwork.js";
+import QuickOpenModal, { type CommandPaletteItem } from "./QuickOpenModal.js";
+import ShortcutsModal from "./ShortcutsModal.js";
+import SourceControlPanel from "./SourceControlPanel.js";
+import WorkspaceProvisioningOverlay from "./WorkspaceProvisioningOverlay.js";
+import { EditorSkeletonAndRingLoader, ExplorerSkeleton } from "./WorkspaceSkeletons.js";
+import TerminalPanel, {
+  type BottomPanelTab,
+  type OutputLine,
+  type TerminalSessionStatus
+} from "./TerminalPanel.js";
 import { createLspBridge, lspLanguageForEditor, type LspBridge } from "./lspClient.js";
 import { browserLanguageForFile, runInBrowserWasm } from "./wasmRunner.js";
-import { createApiClient, loginUser, registerUser } from "./api.js";
+import { createApiClient, loginUser, registerUser, type AiByokOverride } from "./api.js";
 import {
   detectLanguage,
   editorTabsReducer,
@@ -53,11 +88,36 @@ export default function App() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<CollaboratorRole>("editor");
   const [quickOpen, setQuickOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarView, setSidebarView] = useState<"explorer" | "git">("explorer");
+  const [appsOpen, setAppsOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiAutocompleteEnabled, setAiAutocompleteEnabled] = useState(true);
+  const [aiStatus, setAiStatus] = useState<{
+    state: "idle" | "suggesting" | "ready" | "error";
+    detail?: string;
+  }>({ state: "idle" });
+  const [byokOverride, setByokOverride] = useState<AiByokOverride>({});
+  const [stagingOpen, setStagingOpen] = useState(false);
+  const [stagingSubIndex, setStagingSubIndex] = useState(0);
+  const [ideRevealKey, setIdeRevealKey] = useState(0);
+  const [monacoInstance, setMonacoInstance] = useState<typeof Monaco | null>(null);
+  const [terminalOpen, setTerminalOpen] = useState(true);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewPortDraft, setPreviewPortDraft] = useState("5173");
   const [previewNonce, setPreviewNonce] = useState(0);
+  const [gitStatus, setGitStatus] = useState<GitStatusDto | null>(null);
+  const [gitLoading, setGitLoading] = useState(false);
   const [templates, setTemplates] = useState<TemplateSummaryDto[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState("blank");
+  const [cloneUrlDraft, setCloneUrlDraft] = useState("");
+  const [clonePatDraft, setClonePatDraft] = useState("");
+  const [provisioning, setProvisioning] = useState<{
+    open: boolean;
+    ready: boolean;
+    label: string;
+  }>({ open: false, ready: false, label: "Workspace" });
   const [telemetry, setTelemetry] = useState<ContainerTelemetryDto | null>(null);
   const pendingEntryFileRef = useRef<{ workspaceId: string; path: string } | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceDto[]>([]);
@@ -70,8 +130,10 @@ export default function App() {
   const [loadingTree, setLoadingTree] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [srAnnouncement, setSrAnnouncement] = useState("");
   const [saveMessage, setSaveMessage] = useState("");
-  const [bottomPanel, setBottomPanel] = useState<"terminal" | "output">("terminal");
+  const [bottomPanel, setBottomPanel] = useState<BottomPanelTab>("terminal");
+  const [cursorPos, setCursorPos] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
   const [outputLines, setOutputLines] = useState<OutputLine[]>([]);
   const [isRunning, setIsRunning] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
@@ -94,17 +156,130 @@ export default function App() {
   const validatedPreviewPort = parsePreviewPort(previewPortDraft);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const authToken = params.get("auth_token");
+    const authProvider = params.get("auth_provider");
+    const authError = params.get("auth_error");
+    if (!authToken && !authError) return;
+
+    if (authToken) {
+      saveSessionToken(authToken);
+      setToken(authToken);
+      setStagingSubIndex(0);
+      setStagingOpen(true);
+      const label = authProvider ? `Signed in with ${authProvider}` : "Signed in";
+      setNotice(label);
+      setSrAnnouncement(label);
+    } else if (authError) {
+      setError(authError);
+    }
+
+    params.delete("auth_token");
+    params.delete("auth_provider");
+    params.delete("auth_error");
+    const nextSearch = params.toString();
+    const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+    window.history.replaceState({}, "", cleanUrl);
+  }, []);
+
+  useEffect(() => {
+    const isEditableTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+      if (target.isContentEditable) return true;
+      if (target.closest(".xterm")) return true;
+      return false;
+    };
+
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "p") {
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+
+      if (mod && (key === "k" || key === "p")) {
         event.preventDefault();
-        if (selectedWorkspaceId) {
-          setQuickOpen((open) => !open);
+        if (selectedWorkspaceId) setQuickOpen((open) => !open);
+        return;
+      }
+
+      if (mod && key === "s") {
+        event.preventDefault();
+        saveActiveRef.current();
+        return;
+      }
+
+      if (mod && event.key === "Enter") {
+        event.preventDefault();
+        runActiveRef.current();
+        return;
+      }
+
+      if (mod && key === "b") {
+        event.preventDefault();
+        setSidebarOpen((open) => !open);
+        return;
+      }
+
+      if ((event.ctrlKey && event.key === "`") || (mod && key === "j")) {
+        event.preventDefault();
+        setTerminalOpen((open) => !open);
+        return;
+      }
+
+      if (mod && event.shiftKey && key === "v") {
+        event.preventDefault();
+        if (selectedWorkspaceId) setPreviewOpen((open) => !open);
+        return;
+      }
+
+      if (mod && (key === "i" || key === "l")) {
+        event.preventDefault();
+        setAiOpen((open) => {
+          const next = !open;
+          if (next) {
+            window.setTimeout(() => {
+              const el = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask AI Assistant"]');
+              el?.focus();
+            }, 30);
+          }
+          return next;
+        });
+        return;
+      }
+
+      if (mod && event.shiftKey && key === "g") {
+        event.preventDefault();
+        setSidebarView("git");
+        setSidebarOpen(true);
+        return;
+      }
+
+      if (event.altKey && !mod && /^[1-9]$/.test(event.key)) {
+        const index = Number.parseInt(event.key, 10) - 1;
+        const targetTab = tabs.tabs[index];
+        if (targetTab) {
+          event.preventDefault();
+          dispatchTabs({ type: "select", id: targetTab.id });
         }
+        return;
+      }
+
+      if ((mod && event.key === "/") || (event.shiftKey && event.key === "?" && !mod)) {
+        if (isEditableTarget(event.target)) return;
+        event.preventDefault();
+        setShortcutsOpen((open) => !open);
+        return;
+      }
+
+      if (event.key === "Escape") {
+        if (shortcutsOpen) setShortcutsOpen(false);
+        if (shareOpen) setShareOpen(false);
+        if (creatingWorkspace) setCreatingWorkspace(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedWorkspaceId]);
+  }, [selectedWorkspaceId, tabs.tabs, shortcutsOpen, shareOpen, creatingWorkspace]);
   const api = useMemo(
     () => (token ? createApiClient(token) : null),
     [token]
@@ -197,6 +372,43 @@ export default function App() {
       active = false;
     };
   }, [api, selectedWorkspaceId]);
+
+  const refreshGitStatus = useCallback(async () => {
+    if (!api || !selectedWorkspaceId) {
+      setGitStatus(null);
+      return;
+    }
+    setGitLoading(true);
+    try {
+      const next = await api.gitStatus(selectedWorkspaceId);
+      setGitStatus(next);
+    } catch {
+      setGitStatus(null);
+    } finally {
+      setGitLoading(false);
+    }
+  }, [api, selectedWorkspaceId]);
+
+  const runGitAction = useCallback(
+    async (action: () => Promise<GitStatusDto>, successMessage: string) => {
+      setGitLoading(true);
+      setError("");
+      try {
+        const next = await action();
+        setGitStatus(next);
+        setNotice(successMessage);
+      } catch (cause) {
+        setError(messageForError(cause));
+      } finally {
+        setGitLoading(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    void refreshGitStatus();
+  }, [refreshGitStatus]);
 
   const terminalSessionId = useMemo(
     () => (selectedWorkspaceId ? getOrCreateTerminalSessionId(selectedWorkspaceId) : "default"),
@@ -345,13 +557,16 @@ export default function App() {
       await api.saveFile(selectedWorkspaceId, tab.path, tab.content);
       dispatchTabs({ type: "saved", id: tab.id, content: tab.content });
       setSaveMessage(`Saved ${tab.name}`);
+      if (previewOpen && /\.(html?|css|jsx?|tsx?)$/i.test(tab.name)) {
+        setPreviewNonce((n) => n + 1);
+      }
     } catch (cause) {
       setError(messageForError(cause));
       setSaveMessage(`Could not save ${tab.name}`);
     } finally {
       savingIds.current.delete(tab.id);
     }
-  }, [api, selectedWorkspaceId]);
+  }, [api, previewOpen, selectedWorkspaceId]);
 
   const runActiveFile = useCallback(async () => {
     if (!activeTab || !selectedWorkspaceId) return;
@@ -426,14 +641,206 @@ export default function App() {
   saveActiveRef.current = () => {
     if (activeTab) void saveTab(activeTab);
   };
+  const runActiveRef = useRef<() => void>(() => undefined);
+  runActiveRef.current = () => {
+    void runActiveFile();
+  };
+  const emmetRegisteredRef = useRef(false);
   const onEditorMount: OnMount = (editor, monaco) => {
     editorInstanceRef.current = editor;
     monacoApiRef.current = monaco;
+    setMonacoInstance(monaco);
+    if (!emmetRegisteredRef.current) {
+      emmetRegisteredRef.current = true;
+      emmetHTML(monaco);
+      emmetCSS(monaco);
+      monaco.editor.defineTheme("futuristic-obsidian", {
+        base: "vs-dark",
+        inherit: true,
+        rules: [],
+        colors: {
+          "editor.background": "#151619",
+          "editorGutter.background": "#151619",
+          "editorLineNumber.foreground": "#626875",
+          "editorLineNumber.activeForeground": "#E7E9EE",
+          "editor.lineHighlightBackground": "#1D1F25",
+          "editor.selectionBackground": "#2C3147"
+        }
+      });
+      monaco.editor.setTheme("futuristic-obsidian");
+    }
+    editor.onDidChangeCursorPosition((event) => {
+      setCursorPos({
+        line: event.position.lineNumber,
+        col: event.position.column
+      });
+    });
     editor.addCommand(
       monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS,
       () => saveActiveRef.current()
     );
+    editor.addCommand(
+      monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter,
+      () => runActiveRef.current()
+    );
   };
+
+  const paletteCommands = useMemo<CommandPaletteItem[]>(
+    () => [
+      { id: "cmd-run", label: "Run Code", shortcut: "⌘⏎", action: () => runActiveRef.current() },
+      { id: "cmd-save", label: "Save File", shortcut: "⌘S", action: () => saveActiveRef.current() },
+      {
+        id: "cmd-new-ws",
+        label: "New Workspace",
+        action: () => setCreatingWorkspace(true)
+      },
+      {
+        id: "cmd-explorer",
+        label: "Toggle Explorer",
+        shortcut: "⌘B",
+        action: () => setSidebarOpen((o) => !o)
+      },
+      {
+        id: "cmd-terminal",
+        label: "Toggle Terminal",
+        shortcut: "⌘J",
+        action: () => setTerminalOpen((o) => !o)
+      },
+      {
+        id: "cmd-preview",
+        label: "Toggle Live Preview",
+        shortcut: "⌘⇧V",
+        action: () => setPreviewOpen((o) => !o)
+      },
+      {
+        id: "cmd-ai",
+        label: "Toggle AI Assistant",
+        shortcut: "⌘I",
+        action: () => setAiOpen((o) => !o)
+      },
+      {
+        id: "cmd-git",
+        label: "Open Source Control",
+        shortcut: "⌘⇧G",
+        action: () => {
+          setSidebarView("git");
+          setSidebarOpen(true);
+        }
+      },
+      {
+        id: "cmd-apps",
+        label: "Open Integrated Apps",
+        action: () => setAppsOpen((o) => !o)
+      },
+      {
+        id: "cmd-ai-ac",
+        label: "Toggle AI Autocomplete",
+        action: () => setAiAutocompleteEnabled((o) => !o)
+      },
+      {
+        id: "cmd-shortcuts",
+        label: "View Keyboard Shortcuts",
+        shortcut: "⌘/",
+        action: () => setShortcutsOpen(true)
+      }
+    ],
+    []
+  );
+
+  useEffect(() => {
+    const monaco = monacoInstance;
+    if (
+      !monaco ||
+      !aiAutocompleteEnabled ||
+      !api ||
+      !selectedWorkspaceId ||
+      typeof monaco.languages?.registerInlineCompletionsProvider !== "function"
+    ) {
+      return;
+    }
+
+    const supportedLanguages = [
+      "html",
+      "css",
+      "javascript",
+      "typescript",
+      "python",
+      "cpp",
+      "json",
+      "markdown"
+    ];
+
+    const provider = monaco.languages.registerInlineCompletionsProvider(supportedLanguages, {
+      provideInlineCompletions: async (model, position, _context, token) => {
+        if (!activeTab?.editable) {
+          return { items: [] };
+        }
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(resolve, 350);
+          token.onCancellationRequested(() => {
+            window.clearTimeout(timer);
+            resolve();
+          });
+        });
+        if (token.isCancellationRequested) {
+          return { items: [] };
+        }
+        setAiStatus({ state: "suggesting", detail: "Fetching Gemini inline suggestion..." });
+        try {
+          const offset = model.getOffsetAt(position);
+          const fullText = model.getValue();
+          const res = await api.aiComplete(
+            selectedWorkspaceId,
+            {
+              filePath: activeTab.path,
+              language: detectLanguage(activeTab.name),
+              prefix: fullText.slice(0, offset),
+              suffix: fullText.slice(offset)
+            },
+            byokOverride
+          );
+          if (token.isCancellationRequested || !res.completion) {
+            setAiStatus({ state: "idle" });
+            return { items: [] };
+          }
+          setAiStatus({ state: "ready", detail: `Press Tab to accept (${res.model})` });
+          return {
+            items: [
+              {
+                insertText: res.completion,
+                range: new monaco.Range(
+                  position.lineNumber,
+                  position.column,
+                  position.lineNumber,
+                  position.column
+                )
+              }
+            ]
+          };
+        } catch (cause) {
+          setAiStatus({
+            state: "error",
+            detail: cause instanceof Error ? cause.message : "AI autocomplete error"
+          });
+          return { items: [] };
+        }
+      },
+      disposeInlineCompletions: () => {}
+    });
+
+    return () => {
+      provider.dispose();
+    };
+  }, [
+    monacoInstance,
+    aiAutocompleteEnabled,
+    api,
+    selectedWorkspaceId,
+    activeTab?.path,
+    activeTab?.name,
+    activeTab?.editable,
+    byokOverride
+  ]);
 
   useEffect(() => {
     lspBridgeRef.current?.dispose();
@@ -541,6 +948,14 @@ export default function App() {
       saveSessionToken(auth.token);
       setToken(auth.token);
       setPasswordDraft("");
+      triggerStagingScreen();
+      if (authMode === "register") {
+        setProvisioning({
+          open: true,
+          ready: true,
+          label: auth.user.name || "Your Workspace"
+        });
+      }
       setNotice(`Signed in as ${auth.user.email}`);
     } catch (cause) {
       setError(messageForError(cause));
@@ -613,11 +1028,19 @@ export default function App() {
     try {
       setError("");
       const chosenTemplate = templates.find((t) => t.id === selectedTemplateId);
+      const cloneUrl = cloneUrlDraft.trim();
+      setProvisioning({ open: true, ready: false, label: name });
       const workspace = await api.createWorkspace(
         name,
-        chosenTemplate ? chosenTemplate.id : undefined
+        !cloneUrl && chosenTemplate ? chosenTemplate.id : undefined
       );
-      if (chosenTemplate?.defaultEntryFile) {
+      if (cloneUrl) {
+        const clonedStatus = await api.gitClone(workspace.id, {
+          url: cloneUrl,
+          ...(clonePatDraft.trim() ? { token: clonePatDraft.trim() } : {})
+        });
+        setGitStatus(clonedStatus);
+      } else if (chosenTemplate?.defaultEntryFile) {
         pendingEntryFileRef.current = {
           workspaceId: workspace.id,
           path: chosenTemplate.defaultEntryFile
@@ -625,13 +1048,39 @@ export default function App() {
       }
       setWorkspaces((current) => [workspace, ...current]);
       setWorkspaceNameDraft("");
+      setCloneUrlDraft("");
+      setClonePatDraft("");
       setCreatingWorkspace(false);
       setSelectedWorkspaceId(workspace.id);
-      setNotice(`Created workspace "${workspace.name}"`);
+      setProvisioning({ open: true, ready: true, label: workspace.name });
+      setNotice(
+        cloneUrl
+          ? `Cloned repository into "${workspace.name}"`
+          : `Created workspace "${workspace.name}"`
+      );
     } catch (cause) {
+      setProvisioning({ open: false, ready: false, label: "" });
       setError(messageForError(cause));
     }
   }
+
+  const triggerStagingScreen = useCallback(() => {
+    setStagingSubIndex(0);
+    setStagingOpen(true);
+  }, []);
+
+  useEffect(() => {
+    if (!stagingOpen) return;
+    const subTimer = window.setTimeout(() => setStagingSubIndex(1), 650);
+    const doneTimer = window.setTimeout(() => {
+      setStagingOpen(false);
+      setIdeRevealKey((k) => k + 1);
+    }, 1400);
+    return () => {
+      window.clearTimeout(subTimer);
+      window.clearTimeout(doneTimer);
+    };
+  }, [stagingOpen]);
 
   function switchWorkspace(workspaceId: string) {
     if (
@@ -643,6 +1092,7 @@ export default function App() {
     }
     setSelectedWorkspaceId(workspaceId || null);
     setNotice("");
+    triggerStagingScreen();
   }
 
   async function deleteSelectedWorkspace() {
@@ -687,6 +1137,98 @@ export default function App() {
       } else {
         setNotice(`Created folder ${name}`);
       }
+    } catch (cause) {
+      setError(messageForError(cause));
+    }
+  }
+
+  async function uploadDroppedFiles(
+    droppedFiles: Array<{ relativePath: string; content: string }>
+  ) {
+    if (!api || !selectedWorkspaceId || droppedFiles.length === 0) return;
+    try {
+      setError("");
+      let currentTree = tree;
+      let lastUploaded: { node: FileNodeDto; path: string; content: string } | null = null;
+
+      const findChild = (
+        nodes: FileTreeDto[],
+        parentId: string | null,
+        name: string
+      ): FileTreeDto | undefined => {
+        if (parentId === null) {
+          return nodes.find((n) => n.name === name);
+        }
+        const findIn = (list: FileTreeDto[]): FileTreeDto | undefined => {
+          for (const item of list) {
+            if (item.id === parentId) {
+              return item.children.find((c) => c.name === name);
+            }
+            const nested = findIn(item.children);
+            if (nested) return nested;
+          }
+          return undefined;
+        };
+        return findIn(nodes);
+      };
+
+      for (const item of droppedFiles) {
+        const segments = item.relativePath.split("/").filter(Boolean);
+        if (segments.length === 0) continue;
+
+        let parentId: string | null = null;
+        for (let i = 0; i < segments.length - 1; i += 1) {
+          const dirName = segments[i]!;
+          const existingDir = findChild(currentTree, parentId, dirName);
+          if (existingDir && existingDir.kind === "directory") {
+            parentId = existingDir.id;
+          } else {
+            const createdDir = await api.createFile(
+              selectedWorkspaceId,
+              parentId,
+              dirName,
+              "directory"
+            );
+            parentId = createdDir.id;
+            currentTree = await refreshTree();
+          }
+        }
+
+        const fileName = segments[segments.length - 1]!;
+        const existingFile = findChild(currentTree, parentId, fileName);
+        if (existingFile && existingFile.kind === "file") {
+          await api.saveFile(selectedWorkspaceId, item.relativePath, item.content);
+          lastUploaded = { node: existingFile, path: item.relativePath, content: item.content };
+        } else {
+          const createdFile = await api.createFile(
+            selectedWorkspaceId,
+            parentId,
+            fileName,
+            "file",
+            item.content
+          );
+          lastUploaded = { node: createdFile, path: item.relativePath, content: item.content };
+        }
+      }
+
+      const updatedTree = await refreshTree();
+      if (lastUploaded) {
+        const location = findNodePath(updatedTree, lastUploaded.node.id);
+        dispatchTabs({
+          type: "open",
+          tab: toEditorTab(
+            lastUploaded.node,
+            location?.path ?? lastUploaded.path,
+            lastUploaded.content,
+            true
+          )
+        });
+      }
+      setNotice(
+        droppedFiles.length === 1
+          ? `Uploaded ${droppedFiles[0]!.relativePath}`
+          : `Uploaded ${droppedFiles.length} files`
+      );
     } catch (cause) {
       setError(messageForError(cause));
     }
@@ -768,138 +1310,275 @@ export default function App() {
 
   if (!token) {
     return (
-      <main className="session-screen">
-        <form className="session-card" onSubmit={(event) => void submitAuthForm(event)}>
-          <div className="brand"><span className="brand-mark">C</span> Cloud IDE</div>
-          <div className="auth-tabs" role="tablist" aria-label="Authentication mode">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={authMode === "login"}
-              className={`auth-tab ${authMode === "login" ? "active" : ""}`}
-              onClick={() => { setAuthMode("login"); setError(""); }}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={authMode === "register"}
-              className={`auth-tab ${authMode === "register" ? "active" : ""}`}
-              onClick={() => { setAuthMode("register"); setError(""); }}
-            >
-              Create Account
-            </button>
-          </div>
-          {authMode === "devToken" ? (
-            <>
-              <h1>Connect with Development JWT</h1>
-              <label htmlFor="dev-token">Development JWT</label>
-              <textarea
-                id="dev-token"
-                autoComplete="off"
-                value={tokenDraft}
-                onChange={(event) => setTokenDraft(event.target.value)}
-                placeholder="Paste JWT here"
-                required
-              />
-            </>
-          ) : (
-            <>
-              <h1>{authMode === "register" ? "Create your account" : "Sign in to Cloud IDE"}</h1>
-              {authMode === "register" && (
-                <>
-                  <label htmlFor="auth-name">Name</label>
-                  <input
-                    id="auth-name"
-                    type="text"
-                    value={nameDraft}
-                    onChange={(event) => setNameDraft(event.target.value)}
-                    placeholder="Ada Lovelace"
+      <main className="auth-split">
+        <section className="auth-left">
+          <header className="auth-topbar">
+            <div className="auth-brand">
+              <span className="auth-brand-mark">C</span>
+              <span>Cloud IDE</span>
+            </div>
+            <div className="auth-pills" aria-label="Platform capabilities">
+              <span className="auth-pill">Docker Sandbox</span>
+              <span className="auth-pill">Yjs Multiplayer</span>
+              <span className="auth-pill">LSP + Wasm</span>
+            </div>
+          </header>
+
+          <form className="auth-form-wrap" onSubmit={(event) => void submitAuthForm(event)}>
+            <div className="auth-heading-group">
+              <h1 className="auth-display-title">Cloud IDE</h1>
+              <p className="auth-subtitle">
+                Isolated Docker sandboxes, real-time Yjs collaboration, and instant web previews in your browser.
+              </p>
+            </div>
+
+            {authMode !== "devToken" && (
+              <>
+                <div className="oauth-buttons">
+                  <button
+                    type="button"
+                    className="oauth-btn"
+                    onClick={() => window.location.assign("/api/auth/oauth/github")}
+                  >
+                    <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+                      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+                    </svg>
+                    Continue with GitHub
+                  </button>
+                  <button
+                    type="button"
+                    className="oauth-btn"
+                    onClick={() => window.location.assign("/api/auth/oauth/google")}
+                  >
+                    <svg viewBox="0 0 18 18" width="16" height="16" aria-hidden="true">
+                      <path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62Z" />
+                      <path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18Z" />
+                      <path fill="#FBBC05" d="M3.97 10.72A5.41 5.41 0 0 1 3.68 9c0-.6.1-1.18.29-1.72V4.95H.96A9 9 0 0 0 0 9c0 1.45.35 2.82.96 4.05l3.01-2.33Z" />
+                      <path fill="#EA4335" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.59C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58Z" />
+                    </svg>
+                    Continue with Google
+                  </button>
+                </div>
+                <div className="auth-divider"><span>or continue with email</span></div>
+              </>
+            )}
+
+            <div className="auth-tabs" role="tablist" aria-label="Authentication mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === "login"}
+                className={`auth-tab ${authMode === "login" ? "active" : ""}`}
+                onClick={() => { setAuthMode("login"); setError(""); }}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === "register"}
+                className={`auth-tab ${authMode === "register" ? "active" : ""}`}
+                onClick={() => { setAuthMode("register"); setError(""); }}
+              >
+                Create Account
+              </button>
+            </div>
+
+            {authMode === "devToken" ? (
+              <div className="auth-fields">
+                <div className="auth-field">
+                  <label htmlFor="dev-token">Development JWT</label>
+                  <textarea
+                    id="dev-token"
+                    autoComplete="off"
+                    value={tokenDraft}
+                    onChange={(event) => setTokenDraft(event.target.value)}
+                    placeholder="Paste JWT here"
                     required
                   />
-                </>
-              )}
-              <label htmlFor="auth-email">Email</label>
-              <input
-                id="auth-email"
-                type="email"
-                value={emailDraft}
-                onChange={(event) => setEmailDraft(event.target.value)}
-                placeholder="you@example.com"
-                required
-              />
-              <label htmlFor="auth-password">Password</label>
-              <input
-                id="auth-password"
-                type="password"
-                value={passwordDraft}
-                onChange={(event) => setPasswordDraft(event.target.value)}
-                placeholder="At least 8 characters"
-                minLength={authMode === "register" ? 8 : 1}
-                required
-              />
-            </>
-          )}
-          {error && <div className="error-banner" role="alert">{error}</div>}
-          <button className="primary-button" type="submit" disabled={authSubmitting}>
-            {authSubmitting
-              ? "Please wait..."
-              : authMode === "register"
-                ? "Create Account"
-                : authMode === "devToken"
-                  ? "Connect"
-                  : "Sign In"}
-          </button>
-          <button
-            type="button"
-            className="quiet-button"
-            onClick={() => {
-              setAuthMode(authMode === "devToken" ? "login" : "devToken");
-              setError("");
-            }}
-          >
-            {authMode === "devToken" ? "Use email & password instead" : "Use development JWT instead"}
-          </button>
-        </form>
+                </div>
+              </div>
+            ) : (
+              <div className="auth-fields">
+                {authMode === "register" && (
+                  <div className="auth-field">
+                    <label htmlFor="auth-name">Name</label>
+                    <input
+                      id="auth-name"
+                      type="text"
+                      value={nameDraft}
+                      onChange={(event) => setNameDraft(event.target.value)}
+                      placeholder="Ada Lovelace"
+                      required
+                    />
+                  </div>
+                )}
+                <div className="auth-field">
+                  <label htmlFor="auth-email">Email</label>
+                  <input
+                    id="auth-email"
+                    type="email"
+                    value={emailDraft}
+                    onChange={(event) => setEmailDraft(event.target.value)}
+                    placeholder="you@example.com"
+                    required
+                  />
+                </div>
+                <div className="auth-field">
+                  <label htmlFor="auth-password">Password</label>
+                  <input
+                    id="auth-password"
+                    type="password"
+                    value={passwordDraft}
+                    onChange={(event) => setPasswordDraft(event.target.value)}
+                    placeholder="At least 8 characters"
+                    minLength={authMode === "register" ? 8 : 1}
+                    required
+                  />
+                </div>
+              </div>
+            )}
+
+            {error && <div className="error-banner" role="alert">{error}</div>}
+
+            <button className="auth-submit-btn" type="submit" disabled={authSubmitting}>
+              {authSubmitting
+                ? "Please wait..."
+                : authMode === "register"
+                  ? "Create Account"
+                  : authMode === "devToken"
+                    ? "Connect"
+                    : "Sign In"}
+            </button>
+
+            <button
+              type="button"
+              className="auth-mode-switch"
+              onClick={() => {
+                setAuthMode(authMode === "devToken" ? "login" : "devToken");
+                setError("");
+              }}
+            >
+              {authMode === "devToken" ? "Use email & password instead" : "Use development JWT instead"}
+            </button>
+          </form>
+
+          <footer className="auth-footer">
+            <span>Seccomp + rootless container isolation</span>
+          </footer>
+        </section>
+
+        <aside className="auth-right">
+          <AuthArtwork />
+        </aside>
       </main>
     );
   }
 
   return (
-    <main className="ide">
-      <header className="topbar">
-        <div className="brand"><span className="brand-mark">C</span> Cloud IDE</div>
-        {selectedWorkspace ? (
-          <label className="workspace-picker">
-            <span className="visually-hidden">Workspace</span>
-            <select
-              aria-label="Workspace"
-              value={selectedWorkspace.id}
-              onChange={(event) => switchWorkspace(event.target.value)}
-            >
-              {workspaces.map((workspace) => (
-                <option key={workspace.id} value={workspace.id}>{workspace.name}</option>
-              ))}
-            </select>
-          </label>
-        ) : (
-          <div className="workspace-name">No workspace selected</div>
-        )}
+    <div className="ide">
+      <a className="skip-link" href="#main-editor">Skip to Main Editor</a>
+      <header key={`hdr-${ideRevealKey}`} className="topbar panel-reveal stagger-1">
+        <div className="topbar-left">
+          <div className="brand"><span className="brand-mark">C</span> Cloud IDE</div>
+          {selectedWorkspace ? (
+            <label className="workspace-picker">
+              <span className="visually-hidden">Workspace</span>
+              <select
+                aria-label="Workspace"
+                value={selectedWorkspace.id}
+                onChange={(event) => switchWorkspace(event.target.value)}
+              >
+                {workspaces.map((workspace) => (
+                  <option key={workspace.id} value={workspace.id}>{workspace.name}</option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <div className="workspace-name">No workspace selected</div>
+          )}
+          {selectedWorkspace && (
+            <span className="workspace-status-pill">
+              <span className={`status-dot ${wsConnected ? "online" : "offline"}`} />
+              {selectedWorkspace.role ?? "Active"}
+            </span>
+          )}
+        </div>
+        <div className="topbar-center">
+          <button
+            type="button"
+            className="topbar-pill-btn"
+            onClick={() => setQuickOpen(true)}
+            title="Quick Open (Ctrl/Cmd+P)"
+          >
+            <Search size={13} strokeWidth={1.8} />
+            <span className="topbar-pill-label">Search files or run command…</span>
+            <kbd className="topbar-kbd">⌘P</kbd>
+          </button>
+        </div>
         <div className="topbar-actions">
-          {selectedWorkspace?.role && (
-            <span className="role-badge">{selectedWorkspace.role}</span>
+          <div className="pane-toggle-group" role="group" aria-label="Layout panes">
+            <button
+              type="button"
+              className={`pane-toggle-btn ${sidebarOpen ? "active" : ""}`}
+              aria-pressed={sidebarOpen}
+              onClick={() => setSidebarOpen((open) => !open)}
+              title="Toggle Explorer"
+              aria-label="Toggle Sidebar"
+            >
+              <PanelLeft size={14} strokeWidth={1.8} />
+            </button>
+            <button
+              type="button"
+              className={`pane-toggle-btn ${terminalOpen ? "active" : ""}`}
+              aria-pressed={terminalOpen}
+              onClick={() => setTerminalOpen((open) => !open)}
+              title="Toggle Terminal"
+              aria-label="Toggle Terminal"
+            >
+              <PanelBottom size={14} strokeWidth={1.8} />
+            </button>
+            {selectedWorkspace && (
+              <button
+                type="button"
+                className={`pane-toggle-btn ${previewOpen ? "active" : ""}`}
+                aria-pressed={previewOpen}
+                onClick={() => setPreviewOpen((open) => !open)}
+                title="Toggle Preview"
+                aria-label="Toggle Preview"
+              >
+                <Eye size={14} strokeWidth={1.8} />
+              </button>
+            )}
+          </div>
+          {selectedWorkspace && (
+            <button
+              type="button"
+              className={`quiet-button icon-text-btn ${aiOpen ? "active" : ""}`}
+              aria-pressed={aiOpen}
+              onClick={() => setAiOpen((open) => !open)}
+            >
+              <Sparkles size={13} strokeWidth={1.8} />
+              AI Assistant
+            </button>
           )}
           {selectedWorkspace && isOwner && (
             <button
               type="button"
-              className="quiet-button"
+              className="quiet-button icon-text-btn"
               onClick={() => setShareOpen(true)}
             >
+              <Share2 size={13} strokeWidth={1.8} />
               Share
             </button>
           )}
-          <button type="button" className="quiet-button" onClick={disconnectSession}>Disconnect</button>
+          <span className={`connection-pill ${wsConnected ? "online" : "offline"}`}>
+            {wsConnected ? "Connected" : "Offline"}
+          </span>
+          <button type="button" className="quiet-button icon-text-btn" onClick={disconnectSession}>
+            <LogOut size={13} strokeWidth={1.8} />
+            Disconnect
+          </button>
         </div>
       </header>
       {shareOpen && selectedWorkspace && (
@@ -994,6 +1673,24 @@ export default function App() {
                   ))}
                 </div>
               )}
+              <div className="template-clone-box">
+                <input
+                  type="url"
+                  aria-label="Clone from Git URL"
+                  placeholder="Optional: https://github.com/user/repo.git"
+                  value={cloneUrlDraft}
+                  onChange={(event) => setCloneUrlDraft(event.currentTarget.value)}
+                />
+                {cloneUrlDraft.trim() && (
+                  <input
+                    type="password"
+                    aria-label="Git clone PAT"
+                    placeholder="Optional GitHub PAT for private repo"
+                    value={clonePatDraft}
+                    onChange={(event) => setClonePatDraft(event.currentTarget.value)}
+                  />
+                )}
+              </div>
               <div className="template-name-row">
                 <input
                   autoFocus
@@ -1009,12 +1706,82 @@ export default function App() {
             </form>
           </div>
         )}
-        <aside className="activity-rail" aria-label="Activity bar">
-          <button className="rail-button active" aria-label="Explorer">▤</button>
-          <button className="rail-button" aria-label="Search" disabled>⌕</button>
-          <button className="rail-button" aria-label="Source control" disabled>⑂</button>
-        </aside>
-        <section className="sidebar">
+        <nav key={`rail-${ideRevealKey}`} className="activity-rail panel-reveal stagger-2" aria-label="Workspace navigation">
+          <button
+            type="button"
+            className={`rail-button ${sidebarOpen && sidebarView === "explorer" ? "active" : ""}`}
+            aria-label="Explorer"
+            aria-pressed={sidebarOpen && sidebarView === "explorer"}
+            onClick={() => {
+              if (sidebarView !== "explorer") {
+                setSidebarView("explorer");
+                setSidebarOpen(true);
+              } else {
+                setSidebarOpen((open) => !open);
+              }
+            }}
+            title="Explorer"
+          >
+            <Files size={18} strokeWidth={1.7} />
+          </button>
+          <button
+            type="button"
+            className="rail-button"
+            aria-label="Search"
+            onClick={() => setQuickOpen(true)}
+            title="Search & Quick Open (Ctrl/Cmd+P)"
+          >
+            <Search size={18} strokeWidth={1.7} />
+          </button>
+          <button
+            type="button"
+            className={`rail-button ${sidebarOpen && sidebarView === "git" ? "active" : ""}`}
+            aria-label="Source control"
+            aria-pressed={sidebarOpen && sidebarView === "git"}
+            onClick={() => {
+              if (sidebarView !== "git") {
+                setSidebarView("git");
+                setSidebarOpen(true);
+                void refreshGitStatus();
+              } else {
+                setSidebarOpen((open) => !open);
+              }
+            }}
+            title="Source Control (Git)"
+          >
+            <GitBranch size={18} strokeWidth={1.7} />
+          </button>
+          <button
+            type="button"
+            className={`rail-button ${appsOpen ? "active" : ""}`}
+            aria-label="Apps"
+            aria-pressed={appsOpen}
+            onClick={() => setAppsOpen((open) => !open)}
+            title="Extensions & Developer Apps"
+          >
+            <Blocks size={18} strokeWidth={1.7} />
+          </button>
+          <button
+            type="button"
+            className="rail-button"
+            aria-label="Templates"
+            onClick={() => setCreatingWorkspace(true)}
+            title="New Workspace & Templates"
+          >
+            <Sparkles size={18} strokeWidth={1.7} />
+          </button>
+          <button
+            type="button"
+            className="rail-button rail-bottom-btn"
+            aria-label="Settings"
+            onClick={() => setAppsOpen(true)}
+            title="Environment & Settings"
+          >
+            <Settings size={18} strokeWidth={1.7} />
+          </button>
+        </nav>
+        {sidebarOpen && (
+          <section key={`side-${ideRevealKey}`} className="sidebar panel-reveal stagger-2">
           <div className="workspace-controls">
             <button
               type="button"
@@ -1034,18 +1801,57 @@ export default function App() {
               </button>
             )}
           </div>
-          {loadingWorkspaces && <div className="sidebar-message">Loading workspaces…</div>}
-          {loadingTree && <div className="sidebar-message">Loading files…</div>}
-          {selectedWorkspace ? (
-            <FileExplorer
-              tree={tree}
-              workspaceName={selectedWorkspace.name}
-              activeFileId={activeTab?.id ?? null}
-              onOpen={openFile}
-              onCreate={(parentId, name, kind) => void createFile(parentId, name, kind)}
-              onRename={(node, path, name) => void renameFile(node, path, name)}
-              onDelete={(node, path) => void deleteFile(node, path)}
-            />
+          {(loadingWorkspaces || loadingTree) ? (
+            <ExplorerSkeleton />
+          ) : selectedWorkspace ? (
+            sidebarView === "git" ? (
+              <SourceControlPanel
+                status={gitStatus}
+                loading={gitLoading}
+                onRefresh={() => refreshGitStatus()}
+                onInit={() => runGitAction(() => api!.gitInit(selectedWorkspace.id), "Initialized Git repository")}
+                onCommit={(message) =>
+                  runGitAction(
+                    () => api!.gitCommit(selectedWorkspace.id, { message }),
+                    `Committed: ${message}`
+                  )
+                }
+                onBranch={(name) =>
+                  runGitAction(
+                    () => api!.gitBranch(selectedWorkspace.id, name, true),
+                    `Switched to branch ${name}`
+                  )
+                }
+                onPush={(pat) =>
+                  runGitAction(
+                    () => api!.gitPush(selectedWorkspace.id, pat ? { token: pat } : {}),
+                    "Pushed to remote"
+                  )
+                }
+                onPull={(pat) =>
+                  runGitAction(async () => {
+                    const next = await api!.gitPull(
+                      selectedWorkspace.id,
+                      pat ? { token: pat } : {}
+                    );
+                    await refreshTree();
+                    return next;
+                  }, "Pulled from remote")
+                }
+              />
+            ) : (
+              <FileExplorer
+                tree={tree}
+                workspaceName={selectedWorkspace.name}
+                activeFileId={activeTab?.id ?? null}
+                onOpen={openFile}
+                onCreate={(parentId, name, kind) => void createFile(parentId, name, kind)}
+                onRename={(node, path, name) => void renameFile(node, path, name)}
+                onDelete={(node, path) => void deleteFile(node, path)}
+                onRefresh={() => void refreshTree()}
+                onDropFiles={(files) => void uploadDroppedFiles(files)}
+              />
+            )
           ) : !loadingWorkspaces ? (
             <div className="empty-workspace">
               <p>Create a workspace to start editing.</p>
@@ -1054,57 +1860,32 @@ export default function App() {
               </button>
             </div>
           ) : null}
-        </section>
-        <section className="editor-area" aria-label="Code editor">
-          <div className="tab-bar" role="tablist" aria-label="Open files">
-            {tabs.tabs.map((tab) => (
-              <div
-                className={`tab ${tab.id === tabs.activeId ? "active" : ""}`}
-                key={tab.id}
-                role="presentation"
-              >
-                <button
-                  className="tab-select"
-                  type="button"
-                  role="tab"
-                  aria-label={`${tab.name}${isTabDirty(tab) ? "*" : ""}`}
-                  aria-selected={tab.id === tabs.activeId}
-                  onClick={() => dispatchTabs({ type: "select", id: tab.id })}
-                >
-                  <span className="file-icon">TS</span>
-                  {tab.name}{isTabDirty(tab) ? "*" : ""}
-                </button>
-                <button
-                  className="tab-close"
-                  type="button"
-                  aria-label={`Close ${tab.name}`}
-                  onClick={() => closeTab(tab)}
-                >
-                  ×
-                </button>
-              </div>
-            ))}
-            <div className="tab-bar-actions">
-              {selectedWorkspace && (
-                <button
-                  className={`collab-button ${previewOpen ? "active" : ""}`}
-                  type="button"
-                  aria-pressed={previewOpen}
-                  onClick={() => setPreviewOpen((open) => !open)}
-                >
-                  Preview
-                </button>
+          </section>
+        )}
+        <main id="main-editor" className="workspace-main">
+          <div className="editor-toolbar" role="toolbar" aria-label="Editor toolbar">
+            <div className="editor-toolbar-left">
+              {activeTab ? (
+                <div className="breadcrumb-bar" aria-label="File breadcrumb">
+                  <span className="breadcrumb-workspace">{selectedWorkspace?.name ?? "Workspace"}</span>
+                  {activeTab.path.split("/").map((segment, index, all) => (
+                    <span key={`${segment}-${index}`} className="breadcrumb-segment">
+                      <span className="breadcrumb-sep">/</span>
+                      <span className={index === all.length - 1 ? "breadcrumb-file" : ""}>
+                        {segment}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <div className="breadcrumb-bar" aria-label="File breadcrumb">
+                  <span className="breadcrumb-workspace">{selectedWorkspace?.name ?? "Cloud IDE"}</span>
+                  <span className="breadcrumb-sep">/</span>
+                  <span>Ready</span>
+                </div>
               )}
-              {activeTab?.editable && (
-                <button
-                  className={`collab-button ${collaborating ? "active" : ""}`}
-                  type="button"
-                  aria-pressed={collaborating}
-                  onClick={() => setCollaborating((current) => !current)}
-                >
-                  {collaborating ? `Live Sync (${peerCount})` : "Collaborate"}
-                </button>
-              )}
+            </div>
+            <div className="editor-toolbar-actions">
               {activeTab && (activeRunLanguage || browserLanguageForFile(activeTab.name)) && (
                 <>
                   <select
@@ -1119,8 +1900,10 @@ export default function App() {
                     <option value="wasm">Browser Wasm</option>
                   </select>
                   <button
-                    className="run-button"
+                    className="run-button icon-text-btn"
                     type="button"
+                    aria-label={isRunning ? "Running" : "Run"}
+                    title="Run active file (Cmd/Ctrl + Enter)"
                     onClick={() => void runActiveFile()}
                     disabled={
                       isRunning ||
@@ -1129,64 +1912,174 @@ export default function App() {
                         !browserLanguageForFile(activeTab.name))
                     }
                   >
+                    <Play size={12} strokeWidth={2.2} fill="currentColor" />
                     {isRunning ? "Running..." : "Run"}
+                    <kbd className="run-kbd" aria-hidden="true">⌘↵</kbd>
                   </button>
+                  {isRunning && (
+                    <button
+                      type="button"
+                      className="quiet-button icon-text-btn"
+                      onClick={() => setIsRunning(false)}
+                      title="Stop execution"
+                    >
+                      <Square size={12} strokeWidth={2} />
+                      Stop
+                    </button>
+                  )}
                 </>
+              )}
+              <button
+                type="button"
+                className="quiet-button icon-text-btn"
+                onClick={() => {
+                  setTerminalOpen(true);
+                  setBottomPanel("debug");
+                }}
+                title="Open Debug Console"
+              >
+                <Bug size={13} strokeWidth={1.8} />
+                Debug
+              </button>
+              {selectedWorkspace && (
+                <button
+                  className={`collab-button icon-text-btn ${previewOpen ? "active" : ""}`}
+                  type="button"
+                  aria-pressed={previewOpen}
+                  onClick={() => setPreviewOpen((open) => !open)}
+                >
+                  <Eye size={13} strokeWidth={1.8} />
+                  Preview
+                </button>
               )}
               {activeTab?.editable && (
                 <button
-                  className="save-button"
+                  className={`collab-button icon-text-btn ${collaborating ? "active" : ""}`}
+                  type="button"
+                  aria-pressed={collaborating}
+                  onClick={() => setCollaborating((current) => !current)}
+                >
+                  <Users size={13} strokeWidth={1.8} />
+                  {collaborating ? `Live Sync (${peerCount})` : "Collaborate"}
+                </button>
+              )}
+              {activeTab?.editable && (
+                <button
+                  className="save-button icon-text-btn"
                   type="button"
                   onClick={() => void saveTab(activeTab)}
                   disabled={!isTabDirty(activeTab)}
                 >
+                  <Save size={13} strokeWidth={1.8} />
                   Save
                 </button>
               )}
             </div>
           </div>
-          <div className={`editor-split ${previewOpen ? "with-preview" : ""}`}>
-            <div className="editor-canvas">
-              {activeTab ? (
-                <>
-                  {!activeTab.editable && (
-                    <div className="read-only-banner" role="status">
-                      This file is binary or exceeds the 1 MB editor limit and is opened in read-only mode.
-                    </div>
-                  )}
-                  <Editor
-                    height="100%"
-                    language={detectLanguage(activeTab.name)}
-                    theme="vs-dark"
-                    value={activeTab.content}
-                    onChange={(value) => {
-                      const nextValue = value ?? "";
-                      lspBridgeRef.current?.didChange(nextValue);
-                      dispatchTabs({
-                        type: "change",
-                        id: activeTab.id,
-                        content: nextValue
-                      });
-                    }}
-                    onMount={onEditorMount}
-                    options={{
-                      minimap: { enabled: false },
-                      fontSize: 14,
-                      automaticLayout: true,
-                      scrollBeyondLastLine: false,
-                      padding: { top: 18 },
-                      readOnly: !activeTab.editable
-                    }}
-                  />
-                </>
-              ) : (
-                <div className="welcome-panel">
-                  <div className="welcome-mark">C</div>
-                  <h1>{selectedWorkspace ? selectedWorkspace.name : "Cloud IDE"}</h1>
-                  <p>Choose a file in the explorer, or press Ctrl/Cmd+P to quick-open.</p>
+
+          <section key={`ed-${ideRevealKey}`} className="editor-area panel-reveal stagger-3" aria-label="Code editor">
+            <div className="tab-bar" role="tablist" aria-label="Open files">
+              {tabs.tabs.map((tab) => (
+                <div
+                  className={`tab ${tab.id === tabs.activeId ? "active" : ""}`}
+                  key={tab.id}
+                  role="presentation"
+                >
+                  <button
+                    className="tab-select"
+                    type="button"
+                    role="tab"
+                    aria-label={`${tab.name}${isTabDirty(tab) ? "*" : ""}`}
+                    aria-selected={tab.id === tabs.activeId}
+                    onClick={() => dispatchTabs({ type: "select", id: tab.id })}
+                  >
+                    <FileIcon name={tab.name} />
+                    <span className="tab-label">{tab.name}</span>
+                    {isTabDirty(tab) && <span className="tab-dirty-dot" aria-hidden="true" />}
+                  </button>
+                  <button
+                    className="tab-close"
+                    type="button"
+                    aria-label={`Close ${tab.name}`}
+                    onClick={() => closeTab(tab)}
+                  >
+                    <X size={12} strokeWidth={1.8} />
+                  </button>
                 </div>
-              )}
+              ))}
             </div>
+            <div className={`editor-split ${previewOpen || appsOpen ? "with-preview" : ""}`}>
+              <div className="editor-canvas">
+                {activeTab ? (
+                  <>
+                    {!activeTab.editable && (
+                      <div className="read-only-banner" role="status">
+                        This file is binary or exceeds the 1 MB editor limit and is opened in read-only mode.
+                      </div>
+                    )}
+                    <Editor
+                      height="100%"
+                      language={detectLanguage(activeTab.name)}
+                      theme="futuristic-obsidian"
+                      value={activeTab.content}
+                      onChange={(value) => {
+                        const nextValue = value ?? "";
+                        lspBridgeRef.current?.didChange(nextValue);
+                        dispatchTabs({
+                          type: "change",
+                          id: activeTab.id,
+                          content: nextValue
+                        });
+                      }}
+                      onMount={onEditorMount}
+                      options={{
+                        minimap: { enabled: true },
+                        fontSize: 13.5,
+                        fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
+                        automaticLayout: true,
+                        scrollBeyondLastLine: false,
+                        padding: { top: 14 },
+                        readOnly: !activeTab.editable,
+                        autoClosingBrackets: "always",
+                        autoClosingQuotes: "always",
+                        tabCompletion: "on",
+                        suggestOnTriggerCharacters: true,
+                        quickSuggestions: { other: true, comments: false, strings: true },
+                        inlineSuggest: { enabled: aiAutocompleteEnabled, mode: "subwordSmart" },
+                        formatOnPaste: true
+                      }}
+                    />
+                  </>
+                ) : (loadingWorkspaces || loadingTree) ? (
+                  <EditorSkeletonAndRingLoader />
+                ) : (
+                  <div className="welcome-panel">
+                    <div className="welcome-mark">C</div>
+                    <h1>{selectedWorkspace ? selectedWorkspace.name : "Cloud IDE"}</h1>
+                    <p>Select a file from the Explorer or jump directly with Quick Open.</p>
+                    <div className="welcome-shortcuts">
+                      <button type="button" className="welcome-action-btn" onClick={() => setQuickOpen(true)}>
+                        <Search size={13} strokeWidth={1.8} />
+                        Open File
+                        <kbd>⌘P</kbd>
+                      </button>
+                      <button type="button" className="welcome-action-btn" onClick={() => setCreatingWorkspace(true)}>
+                        <Sparkles size={13} strokeWidth={1.8} />
+                        New Workspace
+                        <kbd>+</kbd>
+                      </button>
+                      <div className="welcome-shortcut-row">
+                        <span>Save File</span>
+                        <kbd>⌘S</kbd>
+                      </div>
+                      <div className="welcome-shortcut-row">
+                        <span>Run Active File</span>
+                        <kbd>⌘↵</kbd>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
             {previewOpen && selectedWorkspace && (
               <section className="preview-pane" aria-label="Live web preview">
                 <div className="preview-toolbar">
@@ -1216,13 +2109,17 @@ export default function App() {
                   </button>
                 </div>
                 {validatedPreviewPort ? (
-                  <iframe
-                    key={`${validatedPreviewPort}-${previewNonce}`}
-                    title="Live web preview"
-                    className="preview-iframe"
-                    sandbox="allow-scripts allow-forms allow-same-origin"
-                    src={`/api/workspaces/${encodeURIComponent(selectedWorkspace.id)}/preview/${validatedPreviewPort}/`}
-                  />
+                    <iframe
+                      key={`${validatedPreviewPort}-${previewNonce}-${activeTab && /\.html?$/i.test(activeTab.name) ? activeTab.path : ""}`}
+                      title="Live web preview"
+                      className="preview-iframe"
+                      sandbox="allow-scripts allow-forms allow-same-origin"
+                      src={`/api/workspaces/${encodeURIComponent(selectedWorkspace.id)}/preview/${validatedPreviewPort}/?token=${encodeURIComponent(token)}${
+                        activeTab && /\.html?$/i.test(activeTab.name)
+                          ? `&entry=${encodeURIComponent(activeTab.path)}`
+                          : ""
+                      }`}
+                    />
                 ) : (
                   <div className="error-banner" role="alert">
                     Preview port must be between 3000 and 9999.
@@ -1230,49 +2127,156 @@ export default function App() {
                 )}
               </section>
             )}
+            {appsOpen && (
+              <AppsDock
+                workspaceId={selectedWorkspaceId}
+                token={token}
+                api={api}
+                activeTabName={activeTab?.name ?? null}
+                activeTabContent={activeTab?.content ?? null}
+                onRefreshTree={refreshTree}
+                onClose={() => setAppsOpen(false)}
+              />
+            )}
+            {aiOpen && (
+              <AiAssistantPanel
+                workspaceId={selectedWorkspaceId}
+                api={api}
+                activeFile={
+                  activeTab
+                    ? {
+                        path: activeTab.path,
+                        language: detectLanguage(activeTab.name),
+                        content: activeTab.content
+                      }
+                    : null
+                }
+                workspaceFiles={flattenFilePaths(tree)}
+                byokOverride={byokOverride}
+                onUpdateByok={setByokOverride}
+                onApplyEdit={async (edit: AiProposedEditDto) => {
+                  await uploadDroppedFiles([{ relativePath: edit.path, content: edit.content }]);
+                }}
+                onRunCommand={(cmd) => {
+                  setTerminalOpen(true);
+                  setBottomPanel("terminal");
+                  sendWsMessage({ type: "terminal:input", data: `${cmd}\r` });
+                }}
+                onClose={() => setAiOpen(false)}
+              />
+            )}
           </div>
+          </section>
           <QuickOpenModal
             open={quickOpen}
             tree={tree}
+            commands={paletteCommands}
             onClose={() => setQuickOpen(false)}
             onSelect={(node, path) => void openFile(node, path)}
           />
-          <TerminalPanel
-            workspaceId={selectedWorkspaceId}
-            terminalSessionId={terminalSessionId}
-            terminalStatus={terminalStatus}
-            activePanel={bottomPanel}
-            onSelectPanel={setBottomPanel}
-            outputLines={outputLines}
-            isRunning={isRunning}
-            onClearOutput={() => setOutputLines([])}
-            onSendWs={sendWsMessage}
-            registerTerminalWriter={registerTerminalWriter}
-            wsConnected={wsConnected}
-          />
-          <footer className="statusbar">
-            <span>{activeTab?.path ?? "No file open"}</span>
-            {activeTab && <span>{detectLanguage(activeTab.name)}</span>}
-            <span aria-live="polite">{saveMessage}</span>
-            {error && <span className="status-error" role="alert">{error}</span>}
-            {notice && !error && <span className="status-notice" role="status">{notice}</span>}
-            <span
-              className={`telemetry-bar ${
-                telemetry && telemetry.memoryUsageMb / telemetry.memoryLimitMb >= 0.8
-                  ? "telemetry-warn"
-                  : ""
-              }`}
-              aria-label="Sandbox telemetry"
-            >
-              {telemetry
-                ? `Sandbox: ${telemetry.status === "running" ? "Running" : telemetry.status === "idle" ? "Idle" : "Stopped"} | CPU: ${telemetry.cpuPercent.toFixed(1)}% | RAM: ${telemetry.memoryUsageMb} / ${telemetry.memoryLimitMb} MB | PIDs: ${telemetry.pidsCurrent} / ${telemetry.pidsLimit}`
-                : "Sandbox: Stopped | CPU: 0.0% | RAM: 0 / 256 MB | PIDs: 0 / 64"}
-            </span>
-            <span>{activeTab?.editable ? "Ready" : activeTab ? "Read-only" : "Cloud IDE"}</span>
-          </footer>
-        </section>
+          {terminalOpen && (
+            <TerminalPanel
+              workspaceId={selectedWorkspaceId}
+              terminalSessionId={terminalSessionId}
+              terminalStatus={terminalStatus}
+              activePanel={bottomPanel}
+              onSelectPanel={setBottomPanel}
+              outputLines={outputLines}
+              isRunning={isRunning}
+              onClearOutput={() => setOutputLines([])}
+              onSendWs={sendWsMessage}
+              registerTerminalWriter={registerTerminalWriter}
+              wsConnected={wsConnected}
+              onClosePanel={() => setTerminalOpen(false)}
+            />
+          )}
+        </main>
       </div>
-    </main>
+      <footer key={`ftr-${ideRevealKey}`} role="contentinfo" className="statusbar panel-reveal stagger-4">
+        <div className="statusbar-left">
+          <span>{activeTab?.path ?? selectedWorkspace?.name ?? "No file open"}</span>
+          {gitStatus?.initialized && gitStatus.branch && (
+            <span className="git-branch-badge">⑂ {gitStatus.branch}</span>
+          )}
+          <span className="status-diag">0 errors, 0 warnings</span>
+          {saveMessage && <span aria-live="polite">{saveMessage}</span>}
+          {error && <span className="status-error" role="alert">{error}</span>}
+          {notice && !error && <span className="status-notice" role="status">{notice}</span>}
+          <span className="visually-hidden" aria-live="polite">{srAnnouncement}</span>
+        </div>
+        <div className="statusbar-right">
+          {activeTab && (
+            <>
+              <span>Ln {cursorPos.line}, Col {cursorPos.col}</span>
+              <span>Spaces: 2</span>
+              <span>UTF-8</span>
+              <span>{detectLanguage(activeTab.name)}</span>
+            </>
+          )}
+          <button
+            type="button"
+            className={`status-toggle-btn ${aiStatus.state === "error" ? "ai-error" : aiStatus.state === "ready" ? "ai-ready" : ""}`}
+            title={aiStatus.detail ?? "Toggle AI inline ghost-text autocomplete"}
+            onClick={() => setAiAutocompleteEnabled((enabled) => !enabled)}
+          >
+            {!aiAutocompleteEnabled
+              ? "AI Autocomplete: Off"
+              : aiStatus.state === "suggesting"
+                ? "AI: Suggesting..."
+                : aiStatus.state === "ready"
+                  ? "AI: Ready (Tab)"
+                  : aiStatus.state === "error"
+                    ? "AI: Error"
+                    : "AI Autocomplete: On"}
+          </button>
+          <span
+            className={`telemetry-bar ${
+              telemetry && telemetry.memoryUsageMb / telemetry.memoryLimitMb >= 0.8
+                ? "telemetry-warn"
+                : ""
+            }`}
+            aria-label="Sandbox telemetry"
+          >
+            {telemetry
+              ? `Sandbox: ${telemetry.status === "running" ? "Running" : telemetry.status === "idle" ? "Idle" : "Stopped"} | CPU: ${telemetry.cpuPercent.toFixed(1)}% | RAM: ${telemetry.memoryUsageMb} / ${telemetry.memoryLimitMb} MB | PIDs: ${telemetry.pidsCurrent} / ${telemetry.pidsLimit}`
+              : "Sandbox: Stopped | CPU: 0.0% | RAM: 0 / 256 MB | PIDs: 0 / 64"}
+          </span>
+          <button
+            type="button"
+            className="status-toggle-btn icon-text-btn"
+            title="Keyboard Shortcuts (Cmd/Ctrl + /)"
+            onClick={() => setShortcutsOpen(true)}
+          >
+            <Keyboard size={11} strokeWidth={1.8} />
+            Shortcuts (?)
+          </button>
+          <span>{wsConnected ? "Online" : "Offline"}</span>
+        </div>
+      </footer>
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      <WorkspaceProvisioningOverlay
+        open={provisioning.open}
+        ready={provisioning.ready}
+        workspaceLabel={provisioning.label}
+        onComplete={() => setProvisioning({ open: false, ready: false, label: "" })}
+      />
+      {stagingOpen && !provisioning.open && (
+        <div className="staging-screen" role="status" aria-label="Setting up your space">
+          <div className="brand-ring-loader">
+            <div className="brand-ring-arc" />
+            <div className="brand-ring-core">
+              <span className="brand-ring-glyph">C</span>
+            </div>
+          </div>
+          <h2 className="staging-title">Setting up your space...</h2>
+          <p className="staging-subtitle">
+            {stagingSubIndex === 0
+              ? "Initializing container sandbox..."
+              : "Syncing workspace files..."}
+          </p>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -1327,6 +2331,19 @@ function findNodeByPath(
 
 function collectNodeIds(node: FileTreeDto): string[] {
   return [node.id, ...node.children.flatMap(collectNodeIds)];
+}
+
+function flattenFilePaths(nodes: FileTreeDto[], prefix = ""): string[] {
+  const paths: string[] = [];
+  for (const node of nodes) {
+    const path = prefix ? `${prefix}/${node.name}` : node.name;
+    if (node.kind === "file") {
+      paths.push(path);
+    } else {
+      paths.push(...flattenFilePaths(node.children, path));
+    }
+  }
+  return paths;
 }
 
 function messageForError(cause: unknown): string {

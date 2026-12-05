@@ -4,7 +4,11 @@ const userSchema = new Schema(
   {
     email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     name: { type: String, required: true, trim: true, maxlength: 80 },
-    passwordHash: { type: String, required: true }
+    passwordHash: { type: String, required: false },
+    oauthProviders: {
+      github: { type: String, required: false },
+      google: { type: String, required: false }
+    }
   },
   { timestamps: true }
 );

@@ -128,6 +128,119 @@ export interface FileContentDto {
   tooLarge: boolean;
 }
 
+export type GitFileState = "modified" | "added" | "deleted" | "untracked";
+
+export interface GitStatusFileDto {
+  path: string;
+  status: GitFileState;
+}
+
+export interface GitCommitSummaryDto {
+  oid: string;
+  message: string;
+  authorName: string;
+  authorEmail: string;
+  timestamp: number;
+}
+
+export interface GitStatusDto {
+  initialized: boolean;
+  branch: string | null;
+  branches: string[];
+  files: GitStatusFileDto[];
+  commits: GitCommitSummaryDto[];
+}
+
+export const GitCloneRequestSchema = z.object({
+  url: z
+    .string()
+    .trim()
+    .url()
+    .refine((value) => /^https?:\/\//i.test(value), {
+      message: "Git remote URL must use http:// or https://"
+    }),
+  token: z.string().trim().min(1).optional(),
+  branch: z.string().trim().min(1).max(120).optional()
+});
+
+export const GitCommitRequestSchema = z.object({
+  message: z.string().trim().min(1).max(200),
+  authorName: z.string().trim().min(1).max(80).optional(),
+  authorEmail: z.string().trim().email().optional(),
+  files: z.array(z.string().trim().min(1)).optional()
+});
+
+export const GitBranchRequestSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .regex(/^[A-Za-z0-9._/-]+$/, "Invalid branch name"),
+  checkout: z.boolean().optional()
+});
+
+export const GitRemoteRequestSchema = z.object({
+  token: z.string().trim().min(1).optional(),
+  remote: z.string().trim().min(1).max(64).optional(),
+  branch: z.string().trim().min(1).max(120).optional()
+});
+
+export const AiProviderIdSchema = z.enum([
+  "gemini",
+  "openai",
+  "groq",
+  "anthropic",
+  "ollama"
+]);
+export type AiProviderId = z.infer<typeof AiProviderIdSchema>;
+
+export const AiChatModeSchema = z.enum(["ask", "build"]);
+export type AiChatMode = z.infer<typeof AiChatModeSchema>;
+
+export const AiCompleteRequestSchema = z.object({
+  filePath: z.string().trim().min(1).max(500),
+  language: z.string().trim().min(1).max(64),
+  prefix: z.string().max(40_000),
+  suffix: z.string().max(20_000)
+});
+export type AiCompleteRequest = z.infer<typeof AiCompleteRequestSchema>;
+
+export interface AiCompleteResponseDto {
+  completion: string;
+  model: string;
+  provider: AiProviderId;
+}
+
+export const AiChatRequestSchema = z.object({
+  message: z.string().trim().min(1).max(12_000),
+  mode: AiChatModeSchema.default("ask"),
+  activeFile: z
+    .object({
+      path: z.string().trim().min(1),
+      language: z.string().trim().min(1),
+      content: z.string().max(120_000)
+    })
+    .optional(),
+  workspaceFiles: z.array(z.string().trim().min(1)).max(200).optional(),
+  selection: z.string().max(20_000).optional()
+});
+export type AiChatRequest = z.infer<typeof AiChatRequestSchema>;
+
+export interface AiProposedEditDto {
+  path: string;
+  content: string;
+  summary: string;
+}
+
+export interface AiChatResponseDto {
+  reply: string;
+  proposedEdits?: AiProposedEditDto[];
+  suggestedCommands?: string[];
+  model: string;
+  provider: AiProviderId;
+}
+
 export interface EnvironmentTemplateDto {
   id: string;
   name: string;

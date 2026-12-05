@@ -1,13 +1,25 @@
 import type {
+  AiChatRequest,
+  AiChatResponseDto,
+  AiCompleteRequest,
+  AiCompleteResponseDto,
+  AiProviderId,
   AuthResponseDto,
   CollaboratorRole,
   FileContentDto,
   FileNodeDto,
   FileTreeDto,
+  GitStatusDto,
   TemplateSummaryDto,
   UserDto,
   WorkspaceDto
 } from "@cloud-ide/shared";
+
+export interface AiByokOverride {
+  provider?: AiProviderId;
+  apiKey?: string;
+  model?: string;
+}
 
 export class ApiClientError extends Error {
   constructor(
@@ -43,6 +55,35 @@ export interface ApiClient {
   saveFile(workspaceId: string, path: string, content: string): Promise<void>;
   renameFile(workspaceId: string, path: string, name: string): Promise<FileNodeDto>;
   deleteFile(workspaceId: string, path: string): Promise<void>;
+  gitStatus(workspaceId: string): Promise<GitStatusDto>;
+  gitInit(workspaceId: string): Promise<GitStatusDto>;
+  gitClone(
+    workspaceId: string,
+    payload: { url: string; token?: string; branch?: string }
+  ): Promise<GitStatusDto>;
+  gitCommit(
+    workspaceId: string,
+    payload: { message: string; authorName?: string; authorEmail?: string; files?: string[] }
+  ): Promise<GitStatusDto>;
+  gitBranch(workspaceId: string, name: string, checkout?: boolean): Promise<GitStatusDto>;
+  gitPush(
+    workspaceId: string,
+    payload?: { token?: string; remote?: string; branch?: string }
+  ): Promise<GitStatusDto>;
+  gitPull(
+    workspaceId: string,
+    payload?: { token?: string; remote?: string; branch?: string }
+  ): Promise<GitStatusDto>;
+  aiComplete(
+    workspaceId: string,
+    payload: AiCompleteRequest,
+    override?: AiByokOverride
+  ): Promise<AiCompleteResponseDto>;
+  aiChat(
+    workspaceId: string,
+    payload: AiChatRequest,
+    override?: AiByokOverride
+  ): Promise<AiChatResponseDto>;
 }
 
 export function createApiClient(token: string, basePath = "/api"): ApiClient {
@@ -134,7 +175,58 @@ export function createApiClient(token: string, basePath = "/api"): ApiClient {
       }),
     deleteFile: async (workspaceId, path) => {
       await send<void>(filePath(workspaceId, path), { method: "DELETE" });
-    }
+    },
+    gitStatus: (workspaceId) =>
+      send<GitStatusDto>(`/workspaces/${encodeURIComponent(workspaceId)}/git/status`),
+    gitInit: (workspaceId) =>
+      send<GitStatusDto>(`/workspaces/${encodeURIComponent(workspaceId)}/git/init`, {
+        method: "POST"
+      }),
+    gitClone: (workspaceId, payload) =>
+      send<GitStatusDto>(`/workspaces/${encodeURIComponent(workspaceId)}/git/clone`, {
+        method: "POST",
+        body: JSON.stringify(payload)
+      }),
+    gitCommit: (workspaceId, payload) =>
+      send<GitStatusDto>(`/workspaces/${encodeURIComponent(workspaceId)}/git/commit`, {
+        method: "POST",
+        body: JSON.stringify(payload)
+      }),
+    gitBranch: (workspaceId, name, checkout = true) =>
+      send<GitStatusDto>(`/workspaces/${encodeURIComponent(workspaceId)}/git/branch`, {
+        method: "POST",
+        body: JSON.stringify({ name, checkout })
+      }),
+    gitPush: (workspaceId, payload = {}) =>
+      send<GitStatusDto>(`/workspaces/${encodeURIComponent(workspaceId)}/git/push`, {
+        method: "POST",
+        body: JSON.stringify(payload)
+      }),
+    gitPull: (workspaceId, payload = {}) =>
+      send<GitStatusDto>(`/workspaces/${encodeURIComponent(workspaceId)}/git/pull`, {
+        method: "POST",
+        body: JSON.stringify(payload)
+      }),
+    aiComplete: (workspaceId, payload, override) =>
+      send<AiCompleteResponseDto>(`/workspaces/${encodeURIComponent(workspaceId)}/ai/complete`, {
+        method: "POST",
+        headers: {
+          ...(override?.provider ? { "x-ai-provider": override.provider } : {}),
+          ...(override?.apiKey ? { "x-ai-api-key": override.apiKey } : {}),
+          ...(override?.model ? { "x-ai-model": override.model } : {})
+        },
+        body: JSON.stringify(payload)
+      }),
+    aiChat: (workspaceId, payload, override) =>
+      send<AiChatResponseDto>(`/workspaces/${encodeURIComponent(workspaceId)}/ai/chat`, {
+        method: "POST",
+        headers: {
+          ...(override?.provider ? { "x-ai-provider": override.provider } : {}),
+          ...(override?.apiKey ? { "x-ai-api-key": override.apiKey } : {}),
+          ...(override?.model ? { "x-ai-model": override.model } : {})
+        },
+        body: JSON.stringify(payload)
+      })
   };
 }
 
@@ -151,6 +243,18 @@ function readErrorMessage(payload: unknown, status: number): string {
     return payload.error.message;
   }
   return `API request failed with status ${status}`;
+}
+
+export async function getOAuthProviders(
+  basePath = "/api"
+): Promise<{ github: boolean; google: boolean }> {
+  try {
+    const response = await fetch(`${basePath}/auth/providers`);
+    if (!response.ok) return { github: false, google: false };
+    return (await response.json()) as { github: boolean; google: boolean };
+  } catch {
+    return { github: false, google: false };
+  }
 }
 
 export async function loginUser(

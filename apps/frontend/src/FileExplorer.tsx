@@ -1,5 +1,16 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react";
 import type { FileTreeDto } from "@cloud-ide/shared";
+import {
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  FilePlus,
+  FolderPlus,
+  Pencil,
+  RefreshCw,
+  Trash2
+} from "lucide-react";
+import FileIcon from "./FileIcon";
 
 export const TREE_ROW_HEIGHT = 27;
 const TREE_OVERSCAN = 6;
@@ -39,6 +50,8 @@ interface FileExplorerProps {
   ) => void;
   onRename: (node: FileTreeDto, path: string, name: string) => void;
   onDelete: (node: FileTreeDto, path: string) => void;
+  onRefresh?: () => void;
+  onDropFiles?: (files: Array<{ relativePath: string; content: string }>) => void | Promise<void>;
 }
 
 interface CreateEntry {
@@ -53,7 +66,9 @@ export default function FileExplorer({
   onOpen,
   onCreate,
   onRename,
-  onDelete
+  onDelete,
+  onRefresh,
+  onDropFiles
 }: FileExplorerProps) {
   const [expanded, setExpanded] = useState<Set<string>>(
     () => new Set(tree.filter((node) => node.kind === "directory").map((node) => node.id))
@@ -62,6 +77,8 @@ export default function FileExplorer({
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(480);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
   const containerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -140,20 +157,69 @@ export default function FileExplorer({
     );
   }
 
+  async function handleDrop(event: DragEvent<HTMLElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+    if (!onDropFiles) return;
+
+    const dropped = await extractDroppedFiles(event.dataTransfer);
+    if (dropped.length > 0) {
+      await onDropFiles(dropped);
+    }
+  }
+
   return (
     <aside
       ref={containerRef}
-      className="explorer"
+      className={`explorer ${isDragOver ? "drag-over" : ""}`}
       aria-label="File explorer"
       onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+      onDragEnter={(event) => {
+        event.preventDefault();
+        dragDepthRef.current += 1;
+        setIsDragOver(true);
+      }}
+      onDragOver={(event) => {
+        event.preventDefault();
+        if (event.dataTransfer) {
+          event.dataTransfer.dropEffect = "copy";
+        }
+      }}
+      onDragLeave={(event) => {
+        event.preventDefault();
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) {
+          setIsDragOver(false);
+        }
+      }}
+      onDrop={(event) => void handleDrop(event)}
     >
       <div className="explorer-heading">
         <span>EXPLORER</span>
         <div className="explorer-create-actions">
-          <button type="button" aria-label="New file in workspace" onClick={() => startCreate(null, "file")}>＋</button>
-          <button type="button" aria-label="New folder in workspace" onClick={() => startCreate(null, "directory")}>▣</button>
+          <button type="button" aria-label="New file in workspace" title="New File" onClick={() => startCreate(null, "file")}>
+            <FilePlus size={14} strokeWidth={1.8} />
+          </button>
+          <button type="button" aria-label="New folder in workspace" title="New Folder" onClick={() => startCreate(null, "directory")}>
+            <FolderPlus size={14} strokeWidth={1.8} />
+          </button>
+          {onRefresh && (
+            <button type="button" aria-label="Refresh explorer" title="Refresh Explorer" onClick={onRefresh}>
+              <RefreshCw size={13} strokeWidth={1.8} />
+            </button>
+          )}
+          <button type="button" aria-label="Collapse all folders" title="Collapse All" onClick={() => setExpanded(new Set())}>
+            <ChevronsDownUp size={14} strokeWidth={1.8} />
+          </button>
         </div>
       </div>
+      {isDragOver && (
+        <div className="explorer-drop-hint" role="status">
+          Drop files or folders to upload
+        </div>
+      )}
       <div className="tree-root">⌄ &nbsp; {workspaceName.toUpperCase()}</div>
       {renderCreateForm(null, "file")}
       {renderCreateForm(null, "directory")}
@@ -161,6 +227,23 @@ export default function FileExplorer({
         role="tree"
         aria-label={`${workspaceName} files`}
         style={{ paddingTop: `${topSpacer}px`, paddingBottom: `${bottomSpacer}px` }}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+          const entries = Array.from(
+            event.currentTarget.querySelectorAll<HTMLButtonElement>("button.tree-entry")
+          );
+          if (entries.length === 0) return;
+          const currentIndex = entries.indexOf(document.activeElement as HTMLButtonElement);
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            const next = entries[Math.min(entries.length - 1, currentIndex + 1)] ?? entries[0];
+            next?.focus();
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            const prev = entries[Math.max(0, currentIndex - 1)] ?? entries[entries.length - 1];
+            prev?.focus();
+          }
+        }}
       >
         {windowedRows.map(({ node, path, level }) => {
           const isDirectory = node.kind === "directory";
@@ -189,35 +272,43 @@ export default function FileExplorer({
                     }
                   }}
                 >
-                  <span className="tree-chevron">{isDirectory ? (isExpanded ? "▾" : "▸") : ""}</span>
-                  <span className={`file-icon ${isDirectory ? "folder-icon" : ""}`}>
-                    {isDirectory ? "▰" : "TS"}
+                  <span className="tree-chevron">
+                    {isDirectory ? (
+                      isExpanded ? <ChevronDown size={13} strokeWidth={2} /> : <ChevronRight size={13} strokeWidth={2} />
+                    ) : null}
                   </span>
+                  <FileIcon name={node.name} isDirectory={isDirectory} isExpanded={isExpanded} />
                   <span className="tree-name">{node.name}</span>
                 </button>
                 <div className="tree-actions">
                   {isDirectory && (
                     <>
-                      <button type="button" aria-label={`New file in ${node.name}`} onClick={() => startCreate(node.id, "file")}>＋</button>
-                      <button type="button" aria-label={`New folder in ${node.name}`} onClick={() => startCreate(node.id, "directory")}>▣</button>
+                      <button type="button" aria-label={`New file in ${node.name}`} title="New File" onClick={() => startCreate(node.id, "file")}>
+                        <FilePlus size={12} strokeWidth={1.8} />
+                      </button>
+                      <button type="button" aria-label={`New folder in ${node.name}`} title="New Folder" onClick={() => startCreate(node.id, "directory")}>
+                        <FolderPlus size={12} strokeWidth={1.8} />
+                      </button>
                     </>
                   )}
                   <button
                     type="button"
                     aria-label={`Rename ${node.name}`}
+                    title="Rename"
                     onClick={() => {
                       setRenaming({ id: node.id, name: node.name });
                       setCreating(null);
                     }}
                   >
-                    ✎
+                    <Pencil size={12} strokeWidth={1.8} />
                   </button>
                   <button
                     type="button"
                     aria-label={`Delete ${node.name}`}
+                    title="Delete"
                     onClick={() => onDelete(node, path)}
                   >
-                    ×
+                    <Trash2 size={12} strokeWidth={1.8} />
                   </button>
                 </div>
               </div>
@@ -248,4 +339,93 @@ export default function FileExplorer({
       )}
     </aside>
   );
+}
+
+interface DroppedWebkitEntry {
+  isFile: boolean;
+  isDirectory: boolean;
+  name: string;
+  file?: (success: (file: File) => void, error?: (err: unknown) => void) => void;
+  createReader?: () => {
+    readEntries: (success: (entries: DroppedWebkitEntry[]) => void, error?: (err: unknown) => void) => void;
+  };
+}
+
+const MAX_DROPPED_FILE_BYTES = 1024 * 1024;
+
+async function extractDroppedFiles(
+  dataTransfer: DataTransfer | null
+): Promise<Array<{ relativePath: string; content: string }>> {
+  if (!dataTransfer) return [];
+  const results: Array<{ relativePath: string; content: string }> = [];
+
+  const items = Array.from(dataTransfer.items ?? []);
+  const entries = items
+    .map((item) =>
+      typeof item.webkitGetAsEntry === "function"
+        ? (item.webkitGetAsEntry() as unknown as DroppedWebkitEntry | null)
+        : null
+    )
+    .filter((entry): entry is DroppedWebkitEntry => entry !== null);
+
+  if (entries.length > 0) {
+    for (const entry of entries) {
+      await readEntryRecursively(entry, "", results);
+    }
+    return results;
+  }
+
+  for (const file of Array.from(dataTransfer.files ?? [])) {
+    if (file.size <= MAX_DROPPED_FILE_BYTES) {
+      results.push({
+        relativePath: file.name,
+        content: await readFileText(file)
+      });
+    }
+  }
+  return results;
+}
+
+async function readEntryRecursively(
+  entry: DroppedWebkitEntry,
+  prefix: string,
+  results: Array<{ relativePath: string; content: string }>
+): Promise<void> {
+  const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
+  if (entry.isFile && entry.file) {
+    const file = await new Promise<File>((resolve, reject) => {
+      entry.file!(resolve, reject);
+    });
+    if (file.size <= MAX_DROPPED_FILE_BYTES) {
+      results.push({
+        relativePath,
+        content: await readFileText(file)
+      });
+    }
+    return;
+  }
+  if (entry.isDirectory && entry.createReader) {
+    const reader = entry.createReader();
+    const readBatch = (): Promise<DroppedWebkitEntry[]> =>
+      new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+    let batch = await readBatch();
+    while (batch.length > 0) {
+      for (const child of batch) {
+        await readEntryRecursively(child, relativePath, results);
+      }
+      batch = await readBatch();
+    }
+  }
+}
+
+async function readFileText(file: File): Promise<string> {
+  if (typeof file.text === "function") {
+    return file.text();
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(file);
+  });
 }

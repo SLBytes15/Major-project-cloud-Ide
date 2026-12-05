@@ -17,7 +17,16 @@ export function requireJwtUser(jwtSecret: string): RequestHandler {
   return (request, response, next) => {
     const authorization = request.get("authorization");
     const match = authorization?.match(/^Bearer ([A-Za-z0-9._~-]+)$/);
-    const token = match?.[1];
+    const isPreviewGet =
+      request.method === "GET" &&
+      /^\/workspaces\/[^/]+\/preview\/\d+(?:\/.*)?$/.test(request.path);
+    const queryToken =
+      isPreviewGet && typeof request.query.token === "string"
+        ? request.query.token
+        : undefined;
+    const cookieToken =
+      isPreviewGet && !queryToken ? readCookie(request.get("cookie"), "preview_token") : undefined;
+    const token = match?.[1] ?? queryToken ?? cookieToken;
     if (!token) {
       response.status(401).json({
         error: { code: "UNAUTHENTICATED", message: "A bearer token is required" }
@@ -39,6 +48,14 @@ export function requireJwtUser(jwtSecret: string): RequestHandler {
         return;
       }
 
+      if (queryToken) {
+        response.cookie("preview_token", queryToken, {
+          httpOnly: true,
+          sameSite: "lax",
+          path: "/api/workspaces"
+        });
+      }
+
       request.userId = payload.sub;
       next();
     } catch {
@@ -47,4 +64,16 @@ export function requireJwtUser(jwtSecret: string): RequestHandler {
       });
     }
   };
+}
+
+function readCookie(cookieHeader: string | undefined, name: string): string | undefined {
+  if (!cookieHeader) return undefined;
+  for (const part of cookieHeader.split(";")) {
+    const [rawKey, ...rest] = part.trim().split("=");
+    if (rawKey === name) {
+      const value = rest.join("=");
+      return value ? decodeURIComponent(value) : undefined;
+    }
+  }
+  return undefined;
 }
