@@ -6,3 +6,9 @@ coverage/
 !.env.example
 .DS_Store
 .local-data/
+
+# Local environment secrets (never commit)
+.env
+.env.*
+!.env.example
+!infra/.env.example
